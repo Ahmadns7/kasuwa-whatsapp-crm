@@ -1,14 +1,151 @@
 export type Stage='New'|'Interested'|'Quoted'|'Paid'|'Delivered'|'Lost'
+export type OrderStatus='Pending'|'Paid'|'Delivered'|'Cancelled'
 export interface Contact{id:string;name:string;phone:string;tag:string;stage:Stage;note:string;createdAt:string;lastContact?:string}
 export interface Product{id:string;name:string;price:number;stock:number;desc:string}
-export interface Order{id:string;contactId:string;items:{productId:string;qty:number;price:number;name:string}[];status:'Pending'|'Paid'|'Delivered'|'Cancelled';createdAt:string;note:string}
+export interface OrderItem{productId:string;qty:number;price:number;name:string}
+export interface Order{id:string;contactId:string;items:OrderItem[];status:OrderStatus;createdAt:string;note:string}
 export interface Task{id:string;contactId:string;title:string;due:string;done:boolean}
-export const uid=()=>Math.random().toString(36).slice(2,9)+Date.now().toString(36)
-export const money=(n:number,c='NGN')=>new Intl.NumberFormat('en-NG',{style:'currency',currency:c,maximumFractionDigits:0}).format(n||0)
-export const cleanPhone=(p:string)=>{let d=p.replace(/\D/g,'');if(d.startsWith('0'))d='234'+d.slice(1);return d}
-export const waLink=(phone:string,text:string)=>`https://wa.me/${cleanPhone(phone)}?text=${encodeURIComponent(text)}`
-export const fill=(t:string,v:Record<string,string>)=>t.replace(/\{(\w+)\}/g,(_,k)=>v[k]??`{${k}}`)
+export interface Template{id:string;name:string;en:string;ha:string}
+export interface Settings{business:string;ownerPhone:string;lang:'en'|'ha';sample:boolean}
+export interface KasuwaData{contacts:Contact[];products:Product[];orders:Order[];tasks:Task[];templates:Template[];settings:Settings}
+export interface BackupFile{app:'kasuwa';schemaVersion:2;version:string;exportedAt:string;data:KasuwaData}
+export const APP_VERSION='2.0.0'
+export const LIMITS={backupBytes:5*1024*1024,csvBytes:2*1024*1024,contacts:10000,products:5000,orders:10000,tasks:10000,templates:100}
+export const STAGES:Stage[]=['New','Interested','Quoted','Paid','Delivered','Lost']
+export const ORDER_STATUSES:OrderStatus[]=['Pending','Paid','Delivered','Cancelled']
+export const DEFAULT_TEMPLATES:Template[]=[
+ {id:'welcome',name:'Welcome / Gaisuwa',en:'Hello {name}, welcome to {business}. How can we help you today?',ha:'Sannu {name}, barka da zuwa {business}. Ta yaya za mu taimaka maka yau?'},
+ {id:'quote',name:'Price quote / Farashi',en:'Hello {name}, {product} is {price}. Reply YES and we will reserve it for you.',ha:'Sannu {name}, farashin {product} shi ne {price}. Ka amsa YES za mu ajiye maka.'},
+ {id:'follow',name:'Follow-up / Tunatarwa',en:'Hello {name}, just checking in from {business}. Are you still interested?',ha:'Sannu {name}, muna tunatar da kai daga {business}. Har yanzu kana bukata?'},
+ {id:'paid',name:'Payment received / An karbi kudi',en:'Thank you {name}. We received your payment for {product}. Your order is being prepared.',ha:'Na gode {name}. Mun karbi kudin {product}. Ana shirya odarka.'},
+ {id:'delivered',name:'Delivered / An kai',en:'Hello {name}, your order from {business} has been delivered. Thank you for buying from us!',ha:'Sannu {name}, an kai odarka daga {business}. Na gode da sayayya a wajenmu!'},
+ {id:'promo',name:'Promo / Tallace-tallace',en:'Hello {name}! Special offer at {business}: {product} now {price}. Reply to order.',ha:'Sannu {name}! Akwai rangwame a {business}: {product} yanzu {price}. Ka amsa don oda.'},
+]
+export const uid=()=>Math.random().toString(36).slice(2,10)+Date.now().toString(36)
+export const money=(n:number,c='NGN')=>new Intl.NumberFormat('en-NG',{style:'currency',currency:c,maximumFractionDigits:0}).format(Number.isFinite(n)?n:0)
+export function cleanPhone(p:string){let d=String(p??'').replace(/\D/g,'');if(d.startsWith('00'))d=d.slice(2);if(d.startsWith('0'))d='234'+d.slice(1);return d.slice(0,15)}
+export const isValidPhone=(p:string)=>{const d=cleanPhone(p);return d.length>=7&&d.length<=15}
+export const waLink=(phone:string,text:string)=>isValidPhone(phone)?`https://wa.me/${cleanPhone(phone)}?text=${encodeURIComponent(String(text).slice(0,4000))}`:'#'
+export const fill=(t:string,v:Record<string,string>)=>String(t).replace(/\{(\w+)\}/g,(_,k)=>v[k]??`{${k}}`)
 export const orderTotal=(o:Order)=>o.items.reduce((s,i)=>s+i.qty*i.price,0)
-export function parseCSV(text:string):Contact[]{const lines=text.trim().split(/\r?\n/);if(lines.length<2)return[];const head=lines[0].toLowerCase().split(',').map(s=>s.trim());const ni=Math.max(0,head.indexOf('name')),pi=Math.max(1,head.findIndex(h=>h.includes('phone'))),ti=head.indexOf('tag');return lines.slice(1).map(l=>{const c=l.split(',').map(s=>s.trim().replace(/^"|"$/g,''));return{id:uid(),name:c[ni]||'Customer',phone:c[pi]||'',tag:ti>=0?c[ti]||'General':'General',stage:'New' as Stage,note:'Imported',createdAt:new Date().toISOString()}}).filter(c=>c.phone)}
-export function toCSV(rows:Record<string,string|number>[]){if(!rows.length)return'';const h=Object.keys(rows[0]);const esc=(v:string|number)=>`"${String(v).replace(/"/g,'""')}"`;return[h.join(','),...rows.map(r=>h.map(k=>esc(r[k]??'')).join(','))].join('\n')}
-export function download(name:string,content:string,type='text/plain'){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([content],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),500)}
+
+// --- sanitization helpers (whitelist-only: prototype-pollution safe) ---
+// oxlint-disable-next-line no-control-regex -- intentionally stripping control chars from imported data
+const str=(v:unknown,max=200)=>typeof v==='string'?v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g,'').trim().slice(0,max):''
+const num=(v:unknown,min=0,max=1e12)=>{const n=typeof v==='number'?v:Number(v);return Number.isFinite(n)?Math.min(max,Math.max(min,n)):min}
+const int=(v:unknown,min=0,max=1e9)=>Math.round(num(v,min,max))
+const safeId=(v:unknown,seen:Set<string>)=>{let id=str(v,64).replace(/[^A-Za-z0-9_-]/g,'');if(!id||seen.has(id)||['__proto__','constructor','prototype'].includes(id))id=uid();seen.add(id);return id}
+const dateStr=(v:unknown)=>{const s=str(v,40);const d=new Date(s);return s&&!Number.isNaN(d.getTime())?d.toISOString():new Date().toISOString()}
+const arr=(v:unknown,max:number)=>Array.isArray(v)?v.slice(0,max):[]
+
+export function sanitizeData(raw:unknown):KasuwaData{
+ const r=(raw&&typeof raw==='object'&&!Array.isArray(raw))?raw as Record<string,unknown>:{}
+ const cIds=new Set<string>(),pIds=new Set<string>(),oIds=new Set<string>(),tIds=new Set<string>(),tplIds=new Set<string>()
+ const contacts:Contact[]=[]
+ for(const c of arr(r.contacts,LIMITS.contacts)){if(!c||typeof c!=='object')continue;const o=c as Record<string,unknown>;const phone=str(o.phone,32);if(!isValidPhone(phone))continue
+  contacts.push({id:safeId(o.id,cIds),name:str(o.name,120)||'Customer',phone,tag:str(o.tag,60)||'General',stage:STAGES.includes(o.stage as Stage)?o.stage as Stage:'New',note:str(o.note,1000),createdAt:dateStr(o.createdAt),...(o.lastContact?{lastContact:dateStr(o.lastContact)}:{})})}
+ const products:Product[]=[]
+ for(const p of arr(r.products,LIMITS.products)){if(!p||typeof p!=='object')continue;const o=p as Record<string,unknown>;const name=str(o.name,160);if(!name)continue
+  products.push({id:safeId(o.id,pIds),name,price:num(o.price),stock:int(o.stock,0,1e7),desc:str(o.desc,500)})}
+ const contactIds=new Set(contacts.map(c=>c.id))
+ const orders:Order[]=[]
+ for(const od of arr(r.orders,LIMITS.orders)){if(!od||typeof od!=='object')continue;const o=od as Record<string,unknown>;const contactId=str(o.contactId,64);if(!contactIds.has(contactId))continue
+  const items:OrderItem[]=[]
+  for(const it of arr(o.items,100)){if(!it||typeof it!=='object')continue;const i=it as Record<string,unknown>;const name=str(i.name,160);if(!name)continue
+   items.push({productId:str(i.productId,64),qty:int(i.qty,1,100000),price:num(i.price),name})}
+  if(!items.length)continue
+  orders.push({id:safeId(o.id,oIds),contactId,items,status:ORDER_STATUSES.includes(o.status as OrderStatus)?o.status as OrderStatus:'Pending',createdAt:dateStr(o.createdAt),note:str(o.note,1000)})}
+ const tasks:Task[]=[]
+ for(const t of arr(r.tasks,LIMITS.tasks)){if(!t||typeof t!=='object')continue;const o=t as Record<string,unknown>;const contactId=str(o.contactId,64);const title=str(o.title,240);if(!contactIds.has(contactId)||!title)continue
+  const due=str(o.due,10);tasks.push({id:safeId(o.id,tIds),contactId,title,due:/^\d{4}-\d{2}-\d{2}$/.test(due)?due:new Date().toISOString().slice(0,10),done:o.done===true})}
+ const templates:Template[]=[]
+ for(const t of arr(r.templates,LIMITS.templates)){if(!t||typeof t!=='object')continue;const o=t as Record<string,unknown>;const en=str(o.en,2000),ha=str(o.ha,2000);if(!en&&!ha)continue
+  templates.push({id:safeId(o.id,tplIds),name:str(o.name,120)||'Template',en:en||ha,ha:ha||en})}
+ const sRaw=(r.settings&&typeof r.settings==='object')?r.settings as Record<string,unknown>:r
+ const settings:Settings={business:str(sRaw.business,120)||'My Business',ownerPhone:isValidPhone(str(sRaw.ownerPhone,32))?str(sRaw.ownerPhone,32):'',lang:sRaw.lang==='ha'?'ha':'en',sample:sRaw.sample===true}
+ return{contacts,products,orders,tasks,templates:templates.length?templates:structuredClone(DEFAULT_TEMPLATES),settings}
+}
+export function makeBackup(data:KasuwaData):BackupFile{return{app:'kasuwa',schemaVersion:2,version:APP_VERSION,exportedAt:new Date().toISOString(),data:sanitizeData(data)}}
+export function parseBackup(text:string):KasuwaData{
+ if(new TextEncoder().encode(text).length>LIMITS.backupBytes)throw new Error('Backup file is too large (max 5 MB).')
+ let parsed:unknown;try{parsed=JSON.parse(text)}catch{throw new Error('That file is not valid JSON. Choose a Kasuwa backup (.json) file.')}
+ if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error('That file is not a Kasuwa backup.')
+ const p=parsed as Record<string,unknown>
+ if(p.app!==undefined&&p.app!=='kasuwa')throw new Error('That backup belongs to a different app.')
+ const raw=(p.data&&typeof p.data==='object')?p.data:p
+ const r=raw as Record<string,unknown>
+ if(!Array.isArray(r.contacts)&&!Array.isArray(r.products)&&!Array.isArray(r.orders))throw new Error('No Kasuwa data found in that file.')
+ return sanitizeData(raw)
+}
+export function counts(d:KasuwaData){return{customers:d.contacts.length,products:d.products.length,orders:d.orders.length,tasks:d.tasks.length,templates:d.templates.length}}
+export function mergeData(current:KasuwaData,incoming:KasuwaData):{data:KasuwaData;added:ReturnType<typeof counts>;skipped:number}{
+ const cur=sanitizeData(current),inc=sanitizeData(incoming);let skipped=0
+ const phoneSet=new Set(cur.contacts.map(c=>cleanPhone(c.phone)));const idMap=new Map<string,string>();const contacts=[...cur.contacts]
+ for(const c of inc.contacts){if(phoneSet.has(cleanPhone(c.phone))){skipped++;const existing=contacts.find(x=>cleanPhone(x.phone)===cleanPhone(c.phone));if(existing)idMap.set(c.id,existing.id);continue}
+  const nc={...c,id:contacts.some(x=>x.id===c.id)?uid():c.id};idMap.set(c.id,nc.id);phoneSet.add(cleanPhone(c.phone));contacts.push(nc)}
+ const nameSet=new Set(cur.products.map(p=>p.name.toLowerCase()));const pMap=new Map<string,string>();const products=[...cur.products]
+ for(const p of inc.products){if(nameSet.has(p.name.toLowerCase())){skipped++;const ex=products.find(x=>x.name.toLowerCase()===p.name.toLowerCase());if(ex)pMap.set(p.id,ex.id);continue}
+  const np={...p,id:products.some(x=>x.id===p.id)?uid():p.id};pMap.set(p.id,np.id);nameSet.add(p.name.toLowerCase());products.push(np)}
+ const orders=[...cur.orders];let addedOrders=0
+ for(const o of inc.orders){const cid=idMap.get(o.contactId);if(!cid||cur.orders.some(x=>x.id===o.id)){skipped++;continue}
+  orders.push({...o,id:orders.some(x=>x.id===o.id)?uid():o.id,contactId:cid,items:o.items.map(i=>({...i,productId:pMap.get(i.productId)??i.productId}))});addedOrders++}
+ const tasks=[...cur.tasks];let addedTasks=0
+ for(const t of inc.tasks){const cid=idMap.get(t.contactId);if(!cid){skipped++;continue}
+  if(tasks.some(x=>x.contactId===cid&&x.title===t.title&&x.due===t.due)){skipped++;continue}
+  tasks.push({...t,id:tasks.some(x=>x.id===t.id)?uid():t.id,contactId:cid});addedTasks++}
+ const templates=[...cur.templates];let addedTpl=0
+ for(const t of inc.templates){const ix=templates.findIndex(x=>x.id===t.id);if(ix>=0)templates[ix]=t;else{templates.push(t);addedTpl++}}
+ const data=sanitizeData({contacts,products,orders,tasks,templates,settings:{...cur.settings,sample:false}})
+ return{data,added:{customers:contacts.length-cur.contacts.length,products:products.length-cur.products.length,orders:addedOrders,tasks:addedTasks,templates:addedTpl},skipped}
+}
+
+// --- CSV (RFC-4180-ish parser + formula-injection-safe export) ---
+export function parseCSVRows(text:string):string[][]{
+ const rows:string[][]=[];let row:string[]=[],cell='',quoted=false
+ const src=text.replace(/^\uFEFF/,'')
+ for(let i=0;i<src.length;i++){const ch=src[i]
+  if(quoted){if(ch==='"'){if(src[i+1]==='"'){cell+='"';i++}else quoted=false}else cell+=ch}
+  else if(ch==='"'&&cell==='')quoted=true
+  else if(ch===','){row.push(cell);cell=''}
+  else if(ch==='\n'||ch==='\r'){if(ch==='\r'&&src[i+1]==='\n')i++;row.push(cell);cell='';if(row.some(c=>c.trim()!==''))rows.push(row);row=[]}
+  else cell+=ch}
+ row.push(cell);if(row.some(c=>c.trim()!==''))rows.push(row)
+ return rows
+}
+const csvCell=(v:string|number)=>{let s=String(v??'');if(/^[=+\-@\t\r]/.test(s))s="'"+s;return`"${s.replace(/"/g,'""')}"`}
+export function toCSV(rows:Record<string,string|number>[],headers?:string[]){
+ const h=headers??(rows.length?Object.keys(rows[0]):[]);if(!h.length)return''
+ return[h.join(','),...rows.map(r=>h.map(k=>csvCell(r[k]??'')).join(','))].join('\r\n')}
+const unformula=(s:string)=>s.startsWith("'")&&/^[=+\-@]/.test(s.slice(1))?s.slice(1):s
+export function parseContactsCSV(text:string):{contacts:Contact[];skipped:number}{
+ if(new TextEncoder().encode(text).length>LIMITS.csvBytes)throw new Error('CSV file is too large (max 2 MB).')
+ const rows=parseCSVRows(text);if(rows.length<2)throw new Error('CSV has no customer rows. Columns: name,phone,tag')
+ const head=rows[0].map(h=>h.trim().toLowerCase())
+ const ni=head.indexOf('name'),pi=head.findIndex(h=>h.includes('phone')),ti=head.indexOf('tag'),si=head.indexOf('stage'),noi=head.indexOf('note')
+ if(pi<0)throw new Error('CSV needs a phone column. Columns: name,phone,tag')
+ const contacts:Contact[]=[];let skipped=0;const seen=new Set<string>()
+ for(const r of rows.slice(1,LIMITS.contacts+1)){const phone=str(r[pi],32)
+  if(!isValidPhone(phone)||seen.has(cleanPhone(phone))){skipped++;continue}seen.add(cleanPhone(phone))
+  contacts.push({id:uid(),name:unformula(str(r[ni]??'',120))||'Customer',phone,tag:ti>=0?unformula(str(r[ti],60))||'General':'General',
+   stage:si>=0&&STAGES.includes(str(r[si],20) as Stage)?str(r[si],20) as Stage:'New',note:noi>=0?unformula(str(r[noi],1000)):'Imported',createdAt:new Date().toISOString()})}
+ return{contacts,skipped}
+}
+export function parseProductsCSV(text:string):{products:Product[];skipped:number}{
+ if(new TextEncoder().encode(text).length>LIMITS.csvBytes)throw new Error('CSV file is too large (max 2 MB).')
+ const rows=parseCSVRows(text);if(rows.length<2)throw new Error('CSV has no product rows. Columns: name,price,stock,desc')
+ const head=rows[0].map(h=>h.trim().toLowerCase())
+ const ni=head.indexOf('name'),pi=head.indexOf('price'),si=head.indexOf('stock'),di=head.findIndex(h=>h.startsWith('desc'))
+ if(ni<0||pi<0)throw new Error('CSV needs name and price columns.')
+ const products:Product[]=[];let skipped=0
+ for(const r of rows.slice(1,LIMITS.products+1)){const name=unformula(str(r[ni],160));const price=num(String(r[pi]??'').replace(/[^0-9.]/g,''))
+  if(!name){skipped++;continue}
+  products.push({id:uid(),name,price,stock:si>=0?int(String(r[si]??'').replace(/\D/g,''),0,1e7):0,desc:di>=0?unformula(str(r[di],500)):''})}
+ return{products,skipped}
+}
+export const SAMPLE_CUSTOMERS_CSV='name,phone,tag\nAisha Bello,08030000001,Retail\nMusa Ibrahim,08030000002,Wholesale\nFatima Yusuf,08030000003,VIP\n'
+export const SAMPLE_PRODUCTS_CSV='name,price,stock,desc\nRice 25kg,68500,12,Premium long grain\nGroundnut oil 5L,18500,20,\nSugar 1kg,1800,80,\n'
+export function download(name:string,content:string,type='text/plain'){
+ const url=URL.createObjectURL(new Blob([content],{type}));const a=document.createElement('a')
+ a.href=url;a.download=name.replace(/[^\w.-]+/g,'-');document.body.appendChild(a);a.click();a.remove()
+ setTimeout(()=>URL.revokeObjectURL(url),1000)}
+export const stamp=()=>new Date().toISOString().slice(0,10)

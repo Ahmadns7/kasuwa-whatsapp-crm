@@ -1,18 +1,10 @@
-import {useEffect,useRef,useState} from 'react'
-import type {Contact,Product,Order,Task,Stage} from './lib'
-import {uid,money,waLink,fill,orderTotal,parseCSV,toCSV,download} from './lib'
+import {useEffect,useMemo,useRef,useState} from 'react'
+import type {Contact,Product,Order,Task,Stage,KasuwaData} from './lib'
+import {APP_VERSION,LIMITS,STAGES,DEFAULT_TEMPLATES,uid,money,waLink,fill,orderTotal,download,stamp,
+ sanitizeData,makeBackup,parseBackup,mergeData,counts,toCSV,parseContactsCSV,parseProductsCSV,
+ SAMPLE_CUSTOMERS_CSV,SAMPLE_PRODUCTS_CSV,isValidPhone,cleanPhone} from './lib'
 
-const STAGES:Stage[]=['New','Interested','Quoted','Paid','Delivered','Lost']
-const TEMPLATES=[
- {id:'welcome',name:'Welcome / Gaisuwa',en:'Hello {name}, welcome to {business}. How can we help you today?',ha:'Sannu {name}, barka da zuwa {business}. Ta yaya za mu taimaka maka yau?'},
- {id:'quote',name:'Price quote / Farashi',en:'Hello {name}, {product} is {price}. Reply YES and we will reserve it for you.',ha:'Sannu {name}, farashin {product} shi ne {price}. Ka amsa YES za mu ajiye maka.'},
- {id:'follow',name:'Follow-up / Tunatarwa',en:'Hello {name}, just checking in from {business}. Are you still interested?',ha:'Sannu {name}, muna tunatar da kai daga {business}. Har yanzu kana bukata?'},
- {id:'paid',name:'Payment received / An karbi kudi',en:'Thank you {name}. We received your payment for {product}. Your order is being prepared.',ha:'Na gode {name}. Mun karbi kudin {product}. Ana shirya odarka.'},
- {id:'delivered',name:'Delivered / An kai',en:'Hello {name}, your order from {business} has been delivered. Thank you for buying from us!',ha:'Sannu {name}, an kai odarka daga {business}. Na gode da sayayya a wajenmu!'},
- {id:'promo',name:'Promo / Tallace-tallace',en:'Hello {name}! Special offer at {business}: {product} now {price}. Reply to order.',ha:'Sannu {name}! Akwai rangwame a {business}: {product} yanzu {price}. Ka amsa don oda.'},
-]
-interface State{contacts:Contact[];products:Product[];orders:Order[];tasks:Task[];business:string;ownerPhone:string;lang:'en'|'ha';sample:boolean}
-const sample:State={business:'Kano Fresh Mart (Sample)',ownerPhone:'',lang:'en',sample:true,
+const sampleData=():KasuwaData=>sanitizeData({settings:{business:'Kano Fresh Mart (Sample)',ownerPhone:'',lang:'en',sample:true},
  contacts:[
   {id:'c1',name:'Aisha Bello (sample)',phone:'08030000001',tag:'Retail',stage:'Interested',note:'Likes rice promos',createdAt:new Date().toISOString()},
   {id:'c2',name:'Musa Ibrahim (sample)',phone:'08030000002',tag:'Wholesale',stage:'Quoted',note:'Asked bulk price',createdAt:new Date().toISOString()},
@@ -23,140 +15,333 @@ const sample:State={business:'Kano Fresh Mart (Sample)',ownerPhone:'',lang:'en',
   {id:'p2',name:'Groundnut oil 5L (sample)',price:18500,stock:20,desc:''},
   {id:'p3',name:'Sugar 1kg (sample)',price:1800,stock:80,desc:''}],
  orders:[{id:'o1',contactId:'c3',items:[{productId:'p2',qty:2,price:18500,name:'Groundnut oil 5L (sample)'}],status:'Paid',createdAt:new Date().toISOString(),note:''}],
- tasks:[{id:'t1',contactId:'c2',title:'Send wholesale quote',due:new Date().toISOString().slice(0,10),done:false}]}
-const load=():State=>{try{const s=localStorage.getItem('kasuwa-v1');if(s)return JSON.parse(s)}catch{}return sample}
-const inp='w-full rounded-xl border border-emerald-900/15 bg-white px-3 py-2.5 text-sm outline-none focus:ring-2 ring-emerald-500'
-const btn='rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white active:scale-[.98]'
-const ghost='rounded-xl border border-emerald-900/15 bg-white px-3 py-2 text-sm font-semibold'
+ tasks:[{id:'t1',contactId:'c2',title:'Send wholesale quote',due:new Date().toISOString().slice(0,10),done:false}],
+ templates:DEFAULT_TEMPLATES})
+function load():KasuwaData{
+ try{
+  const v2=localStorage.getItem('kasuwa-v2');if(v2)return sanitizeData(JSON.parse(v2))
+  const v1=localStorage.getItem('kasuwa-v1');if(v1)return sanitizeData(JSON.parse(v1))
+ }catch(e){
+  try{const raw=localStorage.getItem('kasuwa-v2')||localStorage.getItem('kasuwa-v1')
+   if(raw)localStorage.setItem('kasuwa-corrupt-backup',raw)}catch{/* storage unavailable */}
+  console.warn('Kasuwa: saved data was unreadable, kept a copy under kasuwa-corrupt-backup',e)
+ }
+ return sampleData()
+}
+const inp='w-full min-h-11 rounded-xl border border-emerald-950/15 bg-white px-3.5 py-2.5 text-base md:text-sm outline-none focus-visible:ring-2 ring-emerald-500 placeholder:text-slate-400'
+const btn='min-h-11 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-500 focus-visible:ring-2 ring-emerald-300 active:scale-[.98] disabled:opacity-50'
+const ghost='min-h-11 rounded-xl border border-emerald-950/15 bg-white px-3.5 py-2 text-sm font-semibold transition hover:bg-emerald-50 focus-visible:ring-2 ring-emerald-400 active:scale-[.98]'
+const card='rounded-3xl border border-emerald-950/[.07] bg-white p-4 sm:p-5 shadow-[0_10px_35px_-18px_rgba(6,60,40,.35)]'
+const h2='text-2xl sm:text-3xl font-black tracking-tight'
+const rel={target:'_blank',rel:'noopener noreferrer'} as const
 
 export default function App(){
- const [s,setS]=useState<State>(load);const [tab,setTab]=useState('home');const [q,setQ]=useState('');const [toast,setToast]=useState('')
+ const [s,setS]=useState<KasuwaData>(load);const [tab,setTab]=useState('home');const [q,setQ]=useState('');const [toast,setToast]=useState('')
+ const [saveError,setSaveError]=useState('')
  const [nc,setNc]=useState({name:'',phone:'',tag:'Retail'});const [np,setNp]=useState({name:'',price:'',stock:'',desc:''})
- const [tpl,setTpl]=useState(TEMPLATES[0].id);const [selContact,setSelContact]=useState('');const [selProduct,setSelProduct]=useState('')
+ const [tpl,setTpl]=useState('welcome');const [selContact,setSelContact]=useState('');const [selProduct,setSelProduct]=useState('')
  const [orderContact,setOrderContact]=useState('');const [orderProduct,setOrderProduct]=useState('');const [qty,setQty]=useState(1)
  const [taskTitle,setTaskTitle]=useState('');const [taskContact,setTaskContact]=useState('');const [broadcastTag,setBroadcastTag]=useState('All')
- const [installEvt,setInstallEvt]=useState<any>(null);const fileRef=useRef<HTMLInputElement>(null);const backupRef=useRef<HTMLInputElement>(null)
- useEffect(()=>{localStorage.setItem('kasuwa-v1',JSON.stringify(s))},[s])
+ const [installEvt,setInstallEvt]=useState<any>(null)
+ const [pendingImport,setPendingImport]=useState<KasuwaData|null>(null)
+ const fileRef=useRef<HTMLInputElement>(null);const backupRef=useRef<HTMLInputElement>(null);const prodCsvRef=useRef<HTMLInputElement>(null)
+ const lang=s.settings.lang,business=s.settings.business
+ useEffect(()=>{try{localStorage.setItem('kasuwa-v2',JSON.stringify(s));setSaveError('')}
+  catch{setSaveError('⚠️ Device storage is full — your latest changes could not be saved. Download a backup now (More → Your data).')}},[s])
  useEffect(()=>{const h=(e:any)=>{e.preventDefault();setInstallEvt(e)};window.addEventListener('beforeinstallprompt',h);return()=>window.removeEventListener('beforeinstallprompt',h)},[])
- const say=(m:string)=>{setToast(m);setTimeout(()=>setToast(''),2600)}
- const revenue=s.orders.filter(o=>o.status==='Paid'||o.status==='Delivered').reduce((a,o)=>a+orderTotal(o),0)
- const due=s.tasks.filter(t=>!t.done&&t.due<=new Date().toISOString().slice(0,10))
+ useEffect(()=>{const h=(e:KeyboardEvent)=>{if(e.key==='Escape')setPendingImport(null)};window.addEventListener('keydown',h);return()=>window.removeEventListener('keydown',h)},[])
+ const say=(m:string)=>{setToast(m);window.setTimeout(()=>setToast(''),3400)}
+ const setSettings=(patch:Partial<KasuwaData['settings']>)=>setS({...s,settings:{...s.settings,...patch}})
+ const revenue=useMemo(()=>s.orders.filter(o=>o.status==='Paid'||o.status==='Delivered').reduce((a,o)=>a+orderTotal(o),0),[s.orders])
+ const today=new Date().toISOString().slice(0,10)
+ const due=s.tasks.filter(t=>!t.done&&t.due<=today)
  const contactById=(id:string)=>s.contacts.find(c=>c.id===id)
  const filtered=s.contacts.filter(c=>(c.name+c.phone+c.tag).toLowerCase().includes(q.toLowerCase()))
- const template=TEMPLATES.find(t=>t.id===tpl)!;const tc=contactById(selContact)||s.contacts[0];const tp=s.products.find(p=>p.id===selProduct)||s.products[0]
- const msg=tc?fill(s.lang==='ha'?template.ha:template.en,{name:tc.name.split(' ')[0],business:s.business,product:tp?.name||'our product',price:tp?money(tp.price):''}):''
- const catalogText=`🛍️ ${s.business}\n`+s.products.map(p=>`• ${p.name} — ${money(p.price)}${p.stock<=0?' (sold out)':''}`).join('\n')+'\nReply with the item name to order.'
- const tabs=[['home','🏠 Home'],['contacts','👥 Customers'],['pipeline','📊 Pipeline'],['catalog','🛍️ Catalog'],['orders','🧾 Orders'],['messages','💬 Messages'],['more','⚙️ More']]
- return <div className="min-h-screen bg-[#f2f7f3] text-emerald-950 pb-24 md:pb-8">
-  <header className="sticky top-0 z-20 bg-[#052e22] text-white shadow"><div className="mx-auto max-w-6xl px-4 py-3 flex items-center gap-3">
-   <div className="text-3xl">🧺</div><div className="flex-1 min-w-0"><h1 className="font-black text-xl leading-none">Kasuwa</h1><p className="text-emerald-200 text-xs truncate">{s.business} · WhatsApp CRM · offline</p></div>
-   <button className="rounded-full bg-white/10 px-3 py-1.5 text-sm font-bold" onClick={()=>setS({...s,lang:s.lang==='en'?'ha':'en'})}>{s.lang==='en'?'Hausa':'English'}</button>
-   {installEvt&&<button className="rounded-full bg-yellow-400 text-emerald-950 px-3 py-1.5 text-sm font-black" onClick={async()=>{installEvt.prompt();setInstallEvt(null)}}>Install</button>}
-  </div><nav className="hidden md:flex mx-auto max-w-6xl px-4 pb-3 gap-2">{tabs.map(([id,label])=><button key={id} onClick={()=>setTab(id)} className={`rounded-full px-3 py-1.5 text-sm font-bold ${tab===id?'bg-white text-emerald-900':'bg-white/10'}`}>{label}</button>)}</nav></header>
-  <main className="mx-auto max-w-6xl px-4 py-5 animate-fade-up">
-   {s.sample&&<div className="mb-4 rounded-2xl bg-yellow-100 border border-yellow-300 p-3 text-sm flex gap-3 items-center"><span className="flex-1">👋 Sample data is labelled “(sample)”. Clear it and add your real customers when ready.</span><button className={ghost} onClick={()=>setS({contacts:[],products:[],orders:[],tasks:[],business:'My Business',ownerPhone:'',lang:s.lang,sample:false})}>Start fresh</button></div>}
-   {tab==='home'&&<Home s={s} revenue={revenue} due={due} go={setTab} contactById={contactById}/>}
-   {tab==='contacts'&&<section><h2 className="text-2xl font-black mb-3">Customers</h2>
-    <div className="grid md:grid-cols-[1fr_360px] gap-4"><div>
-     <input className={inp} placeholder="Search name, phone or tag…" value={q} onChange={e=>setQ(e.target.value)}/>
-     <div className="mt-3 space-y-2">{filtered.map(c=><div key={c.id} className="bg-white rounded-2xl p-3 shadow-sm flex gap-3 items-center">
-      <div className="w-11 h-11 rounded-full bg-emerald-100 grid place-items-center font-black">{c.name[0]}</div>
+ const template=s.templates.find(t=>t.id===tpl)||s.templates[0]
+ const tc=contactById(selContact)||s.contacts[0];const tp=s.products.find(p=>p.id===selProduct)||s.products[0]
+ const msg=tc&&template?fill(lang==='ha'?template.ha:template.en,{name:tc.name.split(' ')[0],business,product:tp?.name||'our product',price:tp?money(tp.price):''}):''
+ const catalogText=`🛍️ ${business}\n`+s.products.map(p=>`• ${p.name} — ${money(p.price)}${p.stock<=0?' (sold out)':''}`).join('\n')+'\nReply with the item name to order.'
+ const storageKB=Math.max(1,Math.round(JSON.stringify(s).length/1024))
+ const tabs=[['home','🏠','Home'],['contacts','👥','Customers'],['pipeline','📊','Pipeline'],['catalog','🛍️','Catalog'],['orders','🧾','Orders'],['messages','💬','Messages'],['more','🔐','More']]
+
+ async function readFile(f:File,max:number){if(f.size>max)throw new Error(`File is too large (max ${Math.round(max/1024/1024)} MB).`);return f.text()}
+ async function onBackupFile(f:File){try{setPendingImport(parseBackup(await readFile(f,LIMITS.backupBytes)))}
+  catch(e){say(e instanceof Error?e.message:'Could not read that backup file.')}}
+ async function onCustomersCSV(f:File){try{const{contacts,skipped}=parseContactsCSV(await readFile(f,LIMITS.csvBytes))
+   const existing=new Set(s.contacts.map(c=>cleanPhone(c.phone)));const fresh=contacts.filter(c=>!existing.has(cleanPhone(c.phone)))
+   setS({...s,contacts:[...fresh,...s.contacts],settings:{...s.settings,sample:false}})
+   say(`Imported ${fresh.length} customers ✅${skipped+contacts.length-fresh.length?` (${skipped+contacts.length-fresh.length} skipped: invalid/duplicate)`:''}`)}
+  catch(e){say(e instanceof Error?e.message:'Could not import that CSV.')}}
+ async function onProductsCSV(f:File){try{const{products,skipped}=parseProductsCSV(await readFile(f,LIMITS.csvBytes))
+   const existing=new Set(s.products.map(p=>p.name.toLowerCase()));const fresh=products.filter(p=>!existing.has(p.name.toLowerCase()))
+   setS({...s,products:[...fresh,...s.products],settings:{...s.settings,sample:false}})
+   say(`Imported ${fresh.length} products ✅${skipped+products.length-fresh.length?` (${skipped+products.length-fresh.length} skipped)`:''}`)}
+  catch(e){say(e instanceof Error?e.message:'Could not import that CSV.')}}
+ const exportBackup=()=>{download(`kasuwa-backup-${stamp()}.json`,JSON.stringify(makeBackup(s),null,2),'application/json');say('Full backup downloaded ⬇ Keep it safe — it contains all your data.')}
+ const applyImport=(mode:'merge'|'replace')=>{if(!pendingImport)return
+  if(mode==='replace'){setS({...pendingImport,settings:{...pendingImport.settings,sample:false}});say('Backup restored — all data replaced ✅')}
+  else{const{data,added,skipped}=mergeData(s,pendingImport);setS(data)
+   say(`Merged ✅ +${added.customers} customers, +${added.products} products, +${added.orders} orders${skipped?` (${skipped} duplicates skipped)`:''}`)}
+  setPendingImport(null);setTab('home')}
+
+ return <div className="min-h-screen bg-[#eef5f0] text-emerald-950 pb-24 md:pb-10">
+  <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-white focus:px-4 focus:py-2">Skip to content</a>
+  <header className="sticky top-0 z-20 bg-[#04231a]/95 backdrop-blur text-white shadow-lg shadow-emerald-950/20">
+   <div className="mx-auto max-w-6xl px-4 py-3 flex items-center gap-3">
+    <div aria-hidden className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-600 text-2xl shadow-inner">🧺</div>
+    <div className="flex-1 min-w-0"><h1 className="font-black text-xl leading-none tracking-tight">Kasuwa</h1>
+     <p className="text-emerald-200/90 text-xs truncate mt-0.5">{business} · WhatsApp CRM · offline · v{APP_VERSION}</p></div>
+    <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold">🔒 Data on this device</span>
+    <button className="min-h-11 rounded-full bg-white/10 px-4 text-sm font-bold hover:bg-white/20 focus-visible:ring-2 ring-emerald-300" onClick={()=>setSettings({lang:lang==='en'?'ha':'en'})}>{lang==='en'?'Hausa':'English'}</button>
+    {installEvt&&<button className="min-h-11 rounded-full bg-amber-400 text-emerald-950 px-4 text-sm font-black hover:bg-amber-300" onClick={async()=>{installEvt.prompt();setInstallEvt(null)}}>Install app</button>}
+   </div>
+   <nav aria-label="Main" className="hidden md:flex mx-auto max-w-6xl px-4 pb-3 gap-2">{tabs.map(([id,icon,label])=>
+    <button key={id} onClick={()=>setTab(id)} aria-current={tab===id?'page':undefined} className={`min-h-11 rounded-full px-4 text-sm font-bold transition ${tab===id?'bg-white text-emerald-900 shadow':'bg-white/10 hover:bg-white/20'}`}>{icon} {label}</button>)}</nav>
+  </header>
+  <main id="main" className="mx-auto max-w-6xl px-4 py-5 animate-fade-up">
+   {saveError&&<div role="alert" className="mb-4 rounded-2xl bg-red-50 border border-red-300 text-red-900 p-4 text-sm font-semibold">{saveError}</div>}
+   {s.settings.sample&&<div className="mb-4 rounded-3xl bg-amber-50 border border-amber-300/70 p-4 text-sm flex flex-wrap gap-3 items-center shadow-sm">
+    <span className="flex-1 min-w-56">👋 <b>Sample data</b> is labelled “(sample)” so you can explore safely. Clear it and add your real customers when ready.</span>
+    <button className={ghost} onClick={()=>setS({...s,contacts:[],products:[],orders:[],tasks:[],settings:{...s.settings,business:'My Business',sample:false}})}>Start fresh</button></div>}
+
+   {tab==='home'&&<Home s={s} revenue={revenue} due={due} go={setTab} contactById={contactById} exportBackup={exportBackup}/>}
+   {tab==='contacts'&&<section><h2 className={h2}>Customers</h2><p className="text-sm text-slate-500 mb-4">{s.contacts.length} saved on this device · tap WhatsApp to message</p>
+    <div className="grid md:grid-cols-[1fr_360px] gap-4 items-start"><div>
+     <label className="sr-only" htmlFor="search">Search customers</label>
+     <input id="search" className={inp} placeholder="🔎 Search name, phone or tag…" value={q} onChange={e=>setQ(e.target.value)}/>
+     <div className="mt-3 space-y-2">{filtered.map(c=><div key={c.id} className={card+' !p-3.5 flex gap-3 items-center'}>
+      <div aria-hidden className="w-11 h-11 shrink-0 rounded-full bg-gradient-to-br from-emerald-100 to-teal-100 grid place-items-center font-black text-emerald-800">{c.name[0]?.toUpperCase()}</div>
       <div className="flex-1 min-w-0"><b className="block truncate">{c.name}</b><span className="text-xs text-slate-500">{c.phone} · {c.tag} · {c.stage}</span></div>
-      <a className="rounded-full bg-[#25D366] text-white px-3 py-2 text-sm font-black" target="_blank" href={waLink(c.phone,fill(s.lang==='ha'?TEMPLATES[0].ha:TEMPLATES[0].en,{name:c.name.split(' ')[0],business:s.business,product:'',price:''}))}>WhatsApp</a>
-      <button aria-label="Delete" onClick={()=>setS({...s,contacts:s.contacts.filter(x=>x.id!==c.id)})}>🗑️</button></div>)}
-      {!filtered.length&&<p className="text-slate-500 bg-white rounded-2xl p-6 text-center">No customers yet. Add your first one →</p>}</div></div>
-     <form className="bg-white rounded-2xl p-4 shadow-sm h-fit space-y-2" onSubmit={e=>{e.preventDefault();if(!nc.name||!nc.phone)return;setS({...s,contacts:[{id:uid(),...nc,stage:'New',note:'',createdAt:new Date().toISOString()},...s.contacts],sample:false});setNc({name:'',phone:'',tag:'Retail'});say('Customer added ✅')}}>
-      <h3 className="font-black">Add customer</h3><input className={inp} placeholder="Name" value={nc.name} onChange={e=>setNc({...nc,name:e.target.value})}/>
-      <input className={inp} placeholder="Phone e.g. 0803…" inputMode="tel" value={nc.phone} onChange={e=>setNc({...nc,phone:e.target.value})}/>
-      <input className={inp} placeholder="Tag e.g. Retail, Wholesale, VIP" value={nc.tag} onChange={e=>setNc({...nc,tag:e.target.value})}/>
+      <a className="min-h-11 inline-flex items-center rounded-full bg-[#1eb85a] px-4 text-sm font-black text-white shadow-sm hover:bg-[#25D366] focus-visible:ring-2 ring-emerald-400" {...rel} href={waLink(c.phone,fill(lang==='ha'?s.templates[0].ha:s.templates[0].en,{name:c.name.split(' ')[0],business,product:'',price:''}))}>WhatsApp</a>
+      <button aria-label={`Delete ${c.name}`} className="min-h-11 min-w-11 rounded-full hover:bg-red-50" onClick={()=>{if(confirm(`Delete ${c.name}?`))setS({...s,contacts:s.contacts.filter(x=>x.id!==c.id)})}}>🗑️</button></div>)}
+      {!filtered.length&&<p className={card+' text-slate-500 text-center py-10'}>No customers found. Add your first one {window.innerWidth<768?'below':'on the right'} →</p>}</div></div>
+     <form className={card+' space-y-2.5'} onSubmit={e=>{e.preventDefault()
+       if(!nc.name.trim())return say('Enter the customer name.')
+       if(!isValidPhone(nc.phone))return say('Enter a valid phone number, e.g. 0803 123 4567.')
+       if(s.contacts.some(c=>cleanPhone(c.phone)===cleanPhone(nc.phone)))return say('That phone number is already saved.')
+       setS({...s,contacts:[{id:uid(),name:nc.name.trim().slice(0,120),phone:nc.phone.trim(),tag:nc.tag.trim().slice(0,60)||'General',stage:'New',note:'',createdAt:new Date().toISOString()},...s.contacts],settings:{...s.settings,sample:false}})
+       setNc({name:'',phone:'',tag:'Retail'});say('Customer added ✅')}}>
+      <h3 className="font-black text-lg">Add customer</h3>
+      <label className="block text-sm font-semibold">Name<input className={inp+' mt-1'} maxLength={120} placeholder="e.g. Aisha Bello" value={nc.name} onChange={e=>setNc({...nc,name:e.target.value})}/></label>
+      <label className="block text-sm font-semibold">WhatsApp phone<input className={inp+' mt-1'} maxLength={32} placeholder="0803…" inputMode="tel" autoComplete="tel" value={nc.phone} onChange={e=>setNc({...nc,phone:e.target.value})}/></label>
+      <label className="block text-sm font-semibold">Tag<input className={inp+' mt-1'} maxLength={60} placeholder="Retail, Wholesale, VIP…" value={nc.tag} onChange={e=>setNc({...nc,tag:e.target.value})}/></label>
       <button className={btn+' w-full'}>Add customer</button>
-      <div className="flex gap-2"><button type="button" className={ghost+' flex-1'} onClick={()=>fileRef.current?.click()}>Import CSV</button>
-      <button type="button" className={ghost+' flex-1'} onClick={()=>download('kasuwa-customers.csv',toCSV(s.contacts.map(c=>({name:c.name,phone:c.phone,tag:c.tag,stage:c.stage}))),'text/csv')}>Export CSV</button></div>
-      <input ref={fileRef} type="file" accept=".csv" hidden onChange={async e=>{const f=e.target.files?.[0];if(!f)return;const rows=parseCSV(await f.text());setS({...s,contacts:[...rows,...s.contacts]});say(`Imported ${rows.length} customers ✅`)}}/>
-      <p className="text-xs text-slate-500">CSV columns: name,phone,tag</p></form></div></section>}
-   {tab==='pipeline'&&<section><h2 className="text-2xl font-black mb-1">Sales pipeline</h2><p className="text-sm text-slate-500 mb-3">Move each customer as they go from enquiry to delivery.</p>
-    <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">{STAGES.map(stage=><div key={stage} className="bg-white/70 rounded-2xl p-3 min-h-32"><h3 className="font-black mb-2">{stage} <span className="text-emerald-600">{s.contacts.filter(c=>c.stage===stage).length}</span></h3>
-     {s.contacts.filter(c=>c.stage===stage).map(c=><div key={c.id} className="bg-white rounded-xl p-3 shadow-sm mb-2"><b className="block text-sm">{c.name}</b><span className="text-xs text-slate-500">{c.tag}</span>
-      <select className="mt-2 w-full rounded-lg border p-1.5 text-sm" value={c.stage} onChange={e=>setS({...s,contacts:s.contacts.map(x=>x.id===c.id?{...x,stage:e.target.value as Stage}:x)})}>{STAGES.map(x=><option key={x}>{x}</option>)}</select></div>)}
+      <div className="grid grid-cols-2 gap-2">
+       <button type="button" className={ghost} onClick={()=>fileRef.current?.click()}>⬆ Import CSV</button>
+       <button type="button" className={ghost} onClick={()=>download(`kasuwa-customers-${stamp()}.csv`,toCSV(s.contacts.map(c=>({name:c.name,phone:c.phone,tag:c.tag,stage:c.stage,note:c.note})),['name','phone','tag','stage','note']),'text/csv')}>⬇ Export CSV</button>
+       <button type="button" className={ghost+' col-span-2'} onClick={()=>download('kasuwa-sample-customers.csv',SAMPLE_CUSTOMERS_CSV,'text/csv')}>⬇ Sample CSV template</button></div>
+      <input ref={fileRef} type="file" accept=".csv,text/csv" hidden onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void onCustomersCSV(f)}}/>
+      <p className="text-xs text-slate-500">CSV columns: <code>name,phone,tag</code> · max 2 MB · duplicates & invalid numbers are skipped.</p></form></div></section>}
+
+   {tab==='pipeline'&&<section><h2 className={h2}>Sales pipeline</h2><p className="text-sm text-slate-500 mb-4">Move each customer from enquiry to delivery.</p>
+    <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">{STAGES.map(stage=><div key={stage} className="rounded-3xl bg-white/60 border border-emerald-950/[.06] p-3 min-h-32">
+     <h3 className="font-black mb-2 px-1">{stage} <span className="ml-1 rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-xs">{s.contacts.filter(c=>c.stage===stage).length}</span></h3>
+     {s.contacts.filter(c=>c.stage===stage).map(c=><div key={c.id} className="bg-white rounded-2xl p-3 shadow-sm mb-2"><b className="block text-sm truncate">{c.name}</b><span className="text-xs text-slate-500">{c.tag} · {c.phone}</span>
+      <label className="sr-only" htmlFor={`stage-${c.id}`}>Stage for {c.name}</label>
+      <select id={`stage-${c.id}`} className="mt-2 w-full min-h-11 rounded-xl border border-emerald-950/15 bg-white px-2 text-base md:text-sm" value={c.stage}
+       onChange={e=>setS({...s,contacts:s.contacts.map(x=>x.id===c.id?{...x,stage:e.target.value as Stage}:x)})}>{STAGES.map(x=><option key={x}>{x}</option>)}</select></div>)}
     </div>)}</div></section>}
-   {tab==='catalog'&&<section><h2 className="text-2xl font-black mb-3">Catalog</h2><div className="grid md:grid-cols-[1fr_340px] gap-4"><div className="grid sm:grid-cols-2 gap-3">
-    {s.products.map(p=><div key={p.id} className="bg-white rounded-2xl p-4 shadow-sm"><div className="flex justify-between"><b>{p.name}</b><button onClick={()=>setS({...s,products:s.products.filter(x=>x.id!==p.id)})}>🗑️</button></div>
-     <p className="text-2xl font-black text-emerald-700">{money(p.price)}</p><p className="text-sm text-slate-500">{p.desc} · Stock: {p.stock}</p>
-     <div className="flex gap-2 mt-3"><button className={ghost} onClick={()=>setS({...s,products:s.products.map(x=>x.id===p.id?{...x,stock:Math.max(0,x.stock-1)}:x)})}>− stock</button>
-     <button className={ghost} onClick={()=>setS({...s,products:s.products.map(x=>x.id===p.id?{...x,stock:x.stock+1}:x)})}>+ stock</button></div></div>)}
-    {!s.products.length&&<p className="bg-white rounded-2xl p-6 text-slate-500">No products yet.</p>}</div>
-    <div className="space-y-4"><form className="bg-white rounded-2xl p-4 shadow-sm space-y-2" onSubmit={e=>{e.preventDefault();if(!np.name||!np.price)return;setS({...s,products:[{id:uid(),name:np.name,price:+np.price,stock:+np.stock||0,desc:np.desc},...s.products],sample:false});setNp({name:'',price:'',stock:'',desc:''});say('Product added ✅')}}>
-     <h3 className="font-black">Add product</h3><input className={inp} placeholder="Product name" value={np.name} onChange={e=>setNp({...np,name:e.target.value})}/>
-     <input className={inp} placeholder="Price ₦" inputMode="numeric" value={np.price} onChange={e=>setNp({...np,price:e.target.value})}/>
-     <input className={inp} placeholder="Stock quantity" inputMode="numeric" value={np.stock} onChange={e=>setNp({...np,stock:e.target.value})}/>
-     <input className={inp} placeholder="Short description" value={np.desc} onChange={e=>setNp({...np,desc:e.target.value})}/><button className={btn+' w-full'}>Add product</button></form>
-     <div className="bg-emerald-900 text-white rounded-2xl p-4"><h3 className="font-black mb-2">Share catalog on WhatsApp</h3><pre className="whitespace-pre-wrap text-sm bg-white/10 rounded-xl p-3">{catalogText}</pre>
-     <div className="flex gap-2 mt-3"><button className="flex-1 rounded-xl bg-[#25D366] py-2.5 font-black" onClick={()=>window.open(`https://wa.me/?text=${encodeURIComponent(catalogText)}`)}>Share</button>
-     <button className="flex-1 rounded-xl bg-white text-emerald-900 py-2.5 font-black" onClick={()=>{navigator.clipboard?.writeText(catalogText);say('Catalog copied ✅')}}>Copy</button></div></div></div></div></section>}
-   {tab==='orders'&&<section><h2 className="text-2xl font-black mb-3">Orders & receipts</h2><div className="grid md:grid-cols-[1fr_340px] gap-4"><div className="space-y-2">
-    {s.orders.map(o=>{const c=contactById(o.contactId);const receipt=`🧾 ${s.business}\nReceipt ${o.id.slice(0,6).toUpperCase()}\nCustomer: ${c?.name||''}\n`+o.items.map(i=>`${i.qty} × ${i.name} — ${money(i.qty*i.price)}`).join('\n')+`\nTotal: ${money(orderTotal(o))}\nStatus: ${o.status}\nNa gode! Thank you.`;return <div key={o.id} className="bg-white rounded-2xl p-4 shadow-sm">
-     <div className="flex flex-wrap gap-2 items-center"><b className="flex-1">{c?.name||'Customer'} · {money(orderTotal(o))}</b>
-     <select className="rounded-lg border p-1.5 text-sm" value={o.status} onChange={e=>setS({...s,orders:s.orders.map(x=>x.id===o.id?{...x,status:e.target.value as Order['status']}:x)})}>{['Pending','Paid','Delivered','Cancelled'].map(x=><option key={x}>{x}</option>)}</select></div>
-     <p className="text-sm text-slate-500">{o.items.map(i=>`${i.qty} × ${i.name}`).join(', ')} · {new Date(o.createdAt).toLocaleDateString()}</p>
-     <div className="flex gap-2 mt-2">{c&&<a target="_blank" className="rounded-xl bg-[#25D366] text-white px-3 py-2 text-sm font-black" href={waLink(c.phone,receipt)}>Send receipt</a>}
+
+   {tab==='catalog'&&<section><h2 className={h2}>Catalog</h2><p className="text-sm text-slate-500 mb-4">{s.products.length} products · share the whole catalog on WhatsApp</p>
+    <div className="grid md:grid-cols-[1fr_340px] gap-4 items-start"><div className="grid sm:grid-cols-2 gap-3">
+    {s.products.map(p=><div key={p.id} className={card}><div className="flex justify-between gap-2"><b className="min-w-0 break-words">{p.name}</b>
+     <button aria-label={`Delete ${p.name}`} className="min-h-11 min-w-11 -m-2 rounded-full hover:bg-red-50" onClick={()=>{if(confirm(`Delete ${p.name}?`))setS({...s,products:s.products.filter(x=>x.id!==p.id)})}}>🗑️</button></div>
+     <p className="text-2xl font-black text-emerald-700 mt-1">{money(p.price)}</p>
+     <p className="text-sm text-slate-500">{p.desc}{p.desc?' · ':''}Stock: <b className={p.stock<=3?'text-red-600':''}>{p.stock}</b></p>
+     <div className="flex gap-2 mt-3"><button className={ghost+' flex-1'} aria-label={`Reduce stock of ${p.name}`} onClick={()=>setS({...s,products:s.products.map(x=>x.id===p.id?{...x,stock:Math.max(0,x.stock-1)}:x)})}>− stock</button>
+     <button className={ghost+' flex-1'} aria-label={`Increase stock of ${p.name}`} onClick={()=>setS({...s,products:s.products.map(x=>x.id===p.id?{...x,stock:x.stock+1}:x)})}>+ stock</button></div></div>)}
+    {!s.products.length&&<p className={card+' text-slate-500'}>No products yet. Add your first product.</p>}</div>
+    <div className="space-y-4"><form className={card+' space-y-2.5'} onSubmit={e=>{e.preventDefault()
+       const price=Number(np.price),stock=np.stock===''?0:Number(np.stock)
+       if(!np.name.trim())return say('Enter the product name.')
+       if(!Number.isFinite(price)||price<0)return say('Enter a valid price.')
+       if(!Number.isFinite(stock)||stock<0)return say('Enter a valid stock quantity.')
+       if(s.products.some(p=>p.name.toLowerCase()===np.name.trim().toLowerCase()))return say('A product with that name already exists.')
+       setS({...s,products:[{id:uid(),name:np.name.trim().slice(0,160),price,stock:Math.round(stock),desc:np.desc.trim().slice(0,500)},...s.products],settings:{...s.settings,sample:false}})
+       setNp({name:'',price:'',stock:'',desc:''});say('Product added ✅')}}>
+     <h3 className="font-black text-lg">Add product</h3>
+     <label className="block text-sm font-semibold">Name<input className={inp+' mt-1'} maxLength={160} placeholder="e.g. Rice 25kg" value={np.name} onChange={e=>setNp({...np,name:e.target.value})}/></label>
+     <label className="block text-sm font-semibold">Price ₦<input className={inp+' mt-1'} placeholder="68500" inputMode="numeric" value={np.price} onChange={e=>setNp({...np,price:e.target.value})}/></label>
+     <label className="block text-sm font-semibold">Stock<input className={inp+' mt-1'} placeholder="12" inputMode="numeric" value={np.stock} onChange={e=>setNp({...np,stock:e.target.value})}/></label>
+     <label className="block text-sm font-semibold">Description<input className={inp+' mt-1'} maxLength={500} placeholder="Short description (optional)" value={np.desc} onChange={e=>setNp({...np,desc:e.target.value})}/></label>
+     <button className={btn+' w-full'}>Add product</button>
+     <div className="grid grid-cols-2 gap-2">
+      <button type="button" className={ghost} onClick={()=>prodCsvRef.current?.click()}>⬆ Import CSV</button>
+      <button type="button" className={ghost} onClick={()=>download(`kasuwa-products-${stamp()}.csv`,toCSV(s.products.map(p=>({name:p.name,price:p.price,stock:p.stock,desc:p.desc})),['name','price','stock','desc']),'text/csv')}>⬇ Export CSV</button>
+      <button type="button" className={ghost+' col-span-2'} onClick={()=>download('kasuwa-sample-products.csv',SAMPLE_PRODUCTS_CSV,'text/csv')}>⬇ Sample CSV template</button></div>
+     <input ref={prodCsvRef} type="file" accept=".csv,text/csv" hidden onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void onProductsCSV(f)}}/>
+     <p className="text-xs text-slate-500">CSV columns: <code>name,price,stock,desc</code></p></form>
+     <div className="rounded-3xl bg-gradient-to-br from-emerald-900 to-teal-800 text-white p-5 shadow-lg"><h3 className="font-black mb-2">Share catalog on WhatsApp</h3>
+     <pre className="whitespace-pre-wrap break-words text-sm bg-white/10 rounded-2xl p-3 max-h-56 overflow-auto">{catalogText}</pre>
+     <div className="flex gap-2 mt-3"><a {...rel} href={`https://wa.me/?text=${encodeURIComponent(catalogText.slice(0,4000))}`} className="flex-1 min-h-11 inline-flex items-center justify-center rounded-xl bg-[#25D366] font-black text-emerald-950">Share</a>
+     <button className="flex-1 min-h-11 rounded-xl bg-white text-emerald-900 font-black" onClick={()=>{navigator.clipboard?.writeText(catalogText);say('Catalog copied ✅')}}>Copy</button></div></div></div></div></section>}
+
+   {tab==='orders'&&<section><h2 className={h2}>Orders & receipts</h2><p className="text-sm text-slate-500 mb-4">{s.orders.length} orders · revenue {money(revenue)}</p>
+    <div className="grid md:grid-cols-[1fr_340px] gap-4 items-start"><div className="space-y-2">
+    {s.orders.map(o=>{const c=contactById(o.contactId)
+     const receipt=`🧾 ${business}\nReceipt ${o.id.slice(0,6).toUpperCase()}\nCustomer: ${c?.name||''}\n`+o.items.map(i=>`${i.qty} × ${i.name} — ${money(i.qty*i.price)}`).join('\n')+`\nTotal: ${money(orderTotal(o))}\nStatus: ${o.status}\nNa gode! Thank you.`
+     return <div key={o.id} className={card+' !p-4'}>
+     <div className="flex flex-wrap gap-2 items-center"><b className="flex-1 min-w-40 break-words">{c?.name||'Customer'} · {money(orderTotal(o))}</b>
+     <label className="sr-only" htmlFor={`os-${o.id}`}>Order status</label>
+     <select id={`os-${o.id}`} className="min-h-11 rounded-xl border border-emerald-950/15 bg-white px-2 text-base md:text-sm" value={o.status}
+      onChange={e=>setS({...s,orders:s.orders.map(x=>x.id===o.id?{...x,status:e.target.value as Order['status']}:x)})}>{['Pending','Paid','Delivered','Cancelled'].map(x=><option key={x}>{x}</option>)}</select></div>
+     <p className="text-sm text-slate-500 mt-1">{o.items.map(i=>`${i.qty} × ${i.name}`).join(', ')} · {new Date(o.createdAt).toLocaleDateString()}</p>
+     <div className="flex flex-wrap gap-2 mt-3">{c&&<a {...rel} className="min-h-11 inline-flex items-center rounded-xl bg-[#1eb85a] text-white px-4 text-sm font-black" href={waLink(c.phone,receipt)}>Send receipt</a>}
      <button className={ghost} onClick={()=>{navigator.clipboard?.writeText(receipt);say('Receipt copied ✅')}}>Copy receipt</button>
-     <button className={ghost} onClick={()=>setS({...s,orders:s.orders.filter(x=>x.id!==o.id)})}>🗑️</button></div></div>})}
-    {!s.orders.length&&<p className="bg-white rounded-2xl p-6 text-slate-500">No orders yet.</p>}</div>
-    <form className="bg-white rounded-2xl p-4 shadow-sm h-fit space-y-2" onSubmit={e=>{e.preventDefault();const c=contactById(orderContact)||s.contacts[0];const p=s.products.find(x=>x.id===orderProduct)||s.products[0];if(!c||!p)return say('Add a customer and product first');setS({...s,orders:[{id:uid(),contactId:c.id,items:[{productId:p.id,qty,price:p.price,name:p.name}],status:'Pending',createdAt:new Date().toISOString(),note:''}],products:s.products.map(x=>x.id===p.id?{...x,stock:Math.max(0,x.stock-qty)}:x),contacts:s.contacts.map(x=>x.id===c.id?{...x,stage:'Quoted'}:x)});say('Order created ✅')}}>
-     <h3 className="font-black">New order</h3><select className={inp} value={orderContact} onChange={e=>setOrderContact(e.target.value)}><option value="">Choose customer</option>{s.contacts.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>
-     <select className={inp} value={orderProduct} onChange={e=>setOrderProduct(e.target.value)}><option value="">Choose product</option>{s.products.map(p=><option key={p.id} value={p.id}>{p.name} — {money(p.price)}</option>)}</select>
-     <label className="text-sm">Quantity<input className={inp} type="number" min={1} value={qty} onChange={e=>setQty(Math.max(1,+e.target.value))}/></label>
+     <button className={ghost} aria-label="Delete order" onClick={()=>{if(confirm('Delete this order?'))setS({...s,orders:s.orders.filter(x=>x.id!==o.id)})}}>🗑️</button></div></div>})}
+    {!s.orders.length&&<p className={card+' text-slate-500'}>No orders yet.</p>}
+    {s.orders.length>0&&<button className={ghost+' w-full'} onClick={()=>download(`kasuwa-orders-${stamp()}.csv`,
+      toCSV(s.orders.map(o=>({id:o.id,date:o.createdAt.slice(0,10),customer:contactById(o.contactId)?.name||'',phone:contactById(o.contactId)?.phone||'',
+       items:o.items.map(i=>`${i.qty} x ${i.name}`).join('; '),total:orderTotal(o),status:o.status})),
+       ['id','date','customer','phone','items','total','status']),'text/csv')}>⬇ Export orders CSV</button>}</div>
+    <form className={card+' space-y-2.5'} onSubmit={e=>{e.preventDefault();const c=contactById(orderContact)||s.contacts[0];const p=s.products.find(x=>x.id===orderProduct)||s.products[0]
+      if(!c||!p)return say('Add a customer and a product first.')
+      if(p.stock<qty)return say(`Only ${p.stock} in stock for ${p.name}.`)
+      setS({...s,orders:[{id:uid(),contactId:c.id,items:[{productId:p.id,qty,price:p.price,name:p.name}],status:'Pending',createdAt:new Date().toISOString(),note:''},...s.orders],
+       products:s.products.map(x=>x.id===p.id?{...x,stock:Math.max(0,x.stock-qty)}:x),
+       contacts:s.contacts.map(x=>x.id===c.id?{...x,stage:'Quoted' as Stage}:x),settings:{...s.settings,sample:false}});say('Order created ✅')}}>
+     <h3 className="font-black text-lg">New order</h3>
+     <label className="block text-sm font-semibold">Customer<select className={inp+' mt-1'} value={orderContact} onChange={e=>setOrderContact(e.target.value)}><option value="">Choose customer</option>{s.contacts.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+     <label className="block text-sm font-semibold">Product<select className={inp+' mt-1'} value={orderProduct} onChange={e=>setOrderProduct(e.target.value)}><option value="">Choose product</option>{s.products.map(p=><option key={p.id} value={p.id}>{p.name} — {money(p.price)} (stock {p.stock})</option>)}</select></label>
+     <label className="block text-sm font-semibold">Quantity<input className={inp+' mt-1'} type="number" min={1} max={100000} value={qty} onChange={e=>setQty(Math.min(100000,Math.max(1,Number(e.target.value)||1)))}/></label>
      <button className={btn+' w-full'}>Create order</button></form></div></section>}
-   {tab==='messages'&&<section><h2 className="text-2xl font-black mb-3">Messages {s.lang==='ha'?'· Hausa':'· English'}</h2><div className="grid md:grid-cols-2 gap-4">
-    <div className="bg-white rounded-2xl p-4 shadow-sm space-y-2"><h3 className="font-black">Template message</h3>
-     <select className={inp} value={tpl} onChange={e=>setTpl(e.target.value)}>{TEMPLATES.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select>
-     <select className={inp} value={selContact} onChange={e=>setSelContact(e.target.value)}><option value="">Choose customer</option>{s.contacts.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>
-     <select className={inp} value={selProduct} onChange={e=>setSelProduct(e.target.value)}><option value="">Choose product</option>{s.products.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>
-     <div className="bg-[#dcf8c6] rounded-2xl rounded-tl-sm p-3 text-sm">{msg||'Add a customer first.'}</div>
-     {tc&&<a target="_blank" className="block text-center rounded-xl bg-[#25D366] text-white py-3 font-black" href={waLink(tc.phone,msg)}>Send on WhatsApp</a>}
+
+   {tab==='messages'&&template&&<section><h2 className={h2}>Messages</h2><p className="text-sm text-slate-500 mb-4">{lang==='ha'?'Hausa templates':'English templates'} · you always press send in WhatsApp</p>
+    <div className="grid md:grid-cols-2 gap-4 items-start">
+    <div className={card+' space-y-2.5'}><h3 className="font-black text-lg">Template message</h3>
+     <label className="block text-sm font-semibold">Template<select className={inp+' mt-1'} value={template.id} onChange={e=>setTpl(e.target.value)}>{s.templates.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
+     <label className="block text-sm font-semibold">Customer<select className={inp+' mt-1'} value={selContact} onChange={e=>setSelContact(e.target.value)}><option value="">Choose customer</option>{s.contacts.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+     <label className="block text-sm font-semibold">Product<select className={inp+' mt-1'} value={selProduct} onChange={e=>setSelProduct(e.target.value)}><option value="">Choose product</option>{s.products.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+     <div className="bg-[#dcf8c6] rounded-3xl rounded-tl-md p-4 text-sm shadow-sm break-words" aria-label="Message preview">{msg||'Add a customer first.'}</div>
+     {tc&&<a {...rel} className="min-h-12 flex items-center justify-center rounded-xl bg-[#1eb85a] text-white font-black shadow-sm" href={waLink(tc.phone,msg)}>Send on WhatsApp</a>}
+     <details className="rounded-2xl bg-emerald-50 p-3"><summary className="cursor-pointer font-bold text-sm min-h-11 flex items-center">✏️ Edit this template</summary>
+      <label className="block text-sm font-semibold mt-2">English<textarea className={inp+' mt-1'} rows={3} maxLength={2000} value={template.en}
+       onChange={e=>setS({...s,templates:s.templates.map(t=>t.id===template.id?{...t,en:e.target.value}:t)})}/></label>
+      <label className="block text-sm font-semibold mt-2">Hausa<textarea className={inp+' mt-1'} rows={3} maxLength={2000} value={template.ha}
+       onChange={e=>setS({...s,templates:s.templates.map(t=>t.id===template.id?{...t,ha:e.target.value}:t)})}/></label>
+      <p className="text-xs text-slate-500 mt-1">Placeholders: {'{name} {business} {product} {price}'} · saved automatically & included in backups.</p></details>
      <p className="text-xs text-slate-500">Kasuwa opens WhatsApp with the message ready — you press send. No WhatsApp API fees, no ban-risk automation.</p></div>
-    <div className="bg-white rounded-2xl p-4 shadow-sm"><h3 className="font-black">Broadcast queue</h3><p className="text-sm text-slate-500 mb-2">Pick a tag, then tap each customer to send. Safe, manual, free.</p>
-     <select className={inp} value={broadcastTag} onChange={e=>setBroadcastTag(e.target.value)}><option>All</option>{[...new Set(s.contacts.map(c=>c.tag))].map(t=><option key={t}>{t}</option>)}</select>
-     <div className="mt-3 space-y-2 max-h-80 overflow-auto">{s.contacts.filter(c=>broadcastTag==='All'||c.tag===broadcastTag).map(c=>{const m=fill(s.lang==='ha'?template.ha:template.en,{name:c.name.split(' ')[0],business:s.business,product:tp?.name||'',price:tp?money(tp.price):''});return <a key={c.id} target="_blank" href={waLink(c.phone,m)} className="flex justify-between bg-emerald-50 rounded-xl p-3 text-sm"><span><b>{c.name}</b> · {c.tag}</span><span>Send →</span></a>})}</div></div>
+    <div className={card}><h3 className="font-black text-lg">Broadcast queue</h3><p className="text-sm text-slate-500 mb-3">Pick a tag, then tap each customer to send. Safe, manual, free.</p>
+     <label className="block text-sm font-semibold">Tag<select className={inp+' mt-1'} value={broadcastTag} onChange={e=>setBroadcastTag(e.target.value)}><option>All</option>{[...new Set(s.contacts.map(c=>c.tag))].map(t=><option key={t}>{t}</option>)}</select></label>
+     <div className="mt-3 space-y-2 max-h-96 overflow-auto pr-1">{s.contacts.filter(c=>broadcastTag==='All'||c.tag===broadcastTag).map(c=>{
+      const m=fill(lang==='ha'?template.ha:template.en,{name:c.name.split(' ')[0],business,product:tp?.name||'',price:tp?money(tp.price):''})
+      return <a key={c.id} {...rel} href={waLink(c.phone,m)} className="flex min-h-11 items-center justify-between gap-2 bg-emerald-50 hover:bg-emerald-100 rounded-2xl px-3.5 py-2.5 text-sm"><span className="min-w-0 truncate"><b>{c.name}</b> · {c.tag}</span><span className="font-black text-emerald-700 shrink-0">Send →</span></a>})}
+      {!s.contacts.length&&<p className="text-sm text-slate-500">No customers yet.</p>}</div></div>
    </div></section>}
-   {tab==='more'&&<section className="grid md:grid-cols-2 gap-4">
-    <div className="bg-white rounded-2xl p-4 shadow-sm space-y-2"><h3 className="font-black text-lg">Follow-ups</h3>
-     <form className="flex gap-2" onSubmit={e=>{e.preventDefault();const c=contactById(taskContact)||s.contacts[0];if(!c||!taskTitle)return;setS({...s,tasks:[{id:uid(),contactId:c.id,title:taskTitle,due:new Date().toISOString().slice(0,10),done:false},...s.tasks]});setTaskTitle('')}}>
-      <input className={inp} placeholder="e.g. Call about delivery" value={taskTitle} onChange={e=>setTaskTitle(e.target.value)}/><button className={btn}>Add</button></form>
-     <select className={inp} value={taskContact} onChange={e=>setTaskContact(e.target.value)}><option value="">Customer</option>{s.contacts.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>
-     {s.tasks.map(t=><label key={t.id} className="flex gap-2 bg-emerald-50 rounded-xl p-3 text-sm"><input type="checkbox" checked={t.done} onChange={()=>setS({...s,tasks:s.tasks.map(x=>x.id===t.id?{...x,done:!x.done}:x)})}/><span className={t.done?'line-through flex-1':'flex-1'}>{t.title} — {contactById(t.contactId)?.name}</span><span>{t.due}</span></label>)}
+
+   {tab==='more'&&<section><h2 className={h2}>More</h2><p className="text-sm text-slate-500 mb-4">Follow-ups, business settings and your data</p>
+    <div className="grid md:grid-cols-2 gap-4 items-start">
+    <div className={card+' space-y-2.5'}><h3 className="font-black text-lg">⏰ Follow-ups</h3>
+     <form className="flex gap-2" onSubmit={e=>{e.preventDefault();const c=contactById(taskContact)||s.contacts[0]
+       if(!c)return say('Add a customer first.');if(!taskTitle.trim())return say('Write the follow-up.')
+       setS({...s,tasks:[{id:uid(),contactId:c.id,title:taskTitle.trim().slice(0,240),due:today,done:false},...s.tasks]});setTaskTitle('')}}>
+      <label className="sr-only" htmlFor="task">Follow-up</label>
+      <input id="task" className={inp} maxLength={240} placeholder="e.g. Call about delivery" value={taskTitle} onChange={e=>setTaskTitle(e.target.value)}/><button className={btn}>Add</button></form>
+     <label className="block text-sm font-semibold">Customer<select className={inp+' mt-1'} value={taskContact} onChange={e=>setTaskContact(e.target.value)}><option value="">Choose customer</option>{s.contacts.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+     {s.tasks.map(t=><label key={t.id} className="flex min-h-11 items-center gap-2.5 bg-emerald-50 rounded-2xl px-3.5 py-2.5 text-sm cursor-pointer">
+      <input type="checkbox" className="h-5 w-5 accent-emerald-600" checked={t.done} onChange={()=>setS({...s,tasks:s.tasks.map(x=>x.id===t.id?{...x,done:!x.done}:x)})}/>
+      <span className={(t.done?'line-through ':'')+'flex-1 break-words'}>{t.title} — {contactById(t.contactId)?.name}</span><span className="text-xs text-slate-500">{t.due}</span></label>)}
+     {!s.tasks.length&&<p className="text-sm text-slate-500">No follow-ups yet.</p>}
     </div>
-    <div className="bg-white rounded-2xl p-4 shadow-sm space-y-2"><h3 className="font-black text-lg">Business & backup</h3>
-     <label className="text-sm">Business name<input className={inp} value={s.business} onChange={e=>setS({...s,business:e.target.value,sample:false})}/></label>
-     <label className="text-sm">Your WhatsApp number<input className={inp} value={s.ownerPhone} onChange={e=>setS({...s,ownerPhone:e.target.value})} placeholder="0803…"/></label>
-     <div className="flex gap-2"><button className={ghost+' flex-1'} onClick={()=>download('kasuwa-backup.json',JSON.stringify(s,null,2),'application/json')}>⬇ Backup</button>
-     <button className={ghost+' flex-1'} onClick={()=>backupRef.current?.click()}>⬆ Restore</button></div>
-     <input ref={backupRef} type="file" accept=".json" hidden onChange={async e=>{const f=e.target.files?.[0];if(!f)return;try{setS(JSON.parse(await f.text()));say('Backup restored ✅')}catch{say('Invalid backup file')}}}/>
-     <p className="text-xs text-slate-500">All data stays on this device. No account, no server, no tracking. Back up before changing phones.</p>
-     <button className="text-red-600 text-sm font-bold" onClick={()=>{if(confirm('Delete all Kasuwa data on this device?'))setS({contacts:[],products:[],orders:[],tasks:[],business:'My Business',ownerPhone:'',lang:s.lang,sample:false})}}>Delete all data</button>
+    <div className={card+' space-y-2.5'}><h3 className="font-black text-lg">🏪 Business</h3>
+     <label className="block text-sm font-semibold">Business name<input className={inp+' mt-1'} maxLength={120} value={business} onChange={e=>setSettings({business:e.target.value,sample:false})}/></label>
+     <label className="block text-sm font-semibold">Your WhatsApp number<input className={inp+' mt-1'} maxLength={32} inputMode="tel" value={s.settings.ownerPhone} onChange={e=>setSettings({ownerPhone:e.target.value})} placeholder="0803…"/></label>
+     <p className="text-xs text-slate-500">Shown in messages & receipts. Saved only on this device.</p>
     </div>
-    <div className="bg-emerald-900 text-white rounded-2xl p-5 md:col-span-2"><h3 className="font-black text-lg">Built by MercuReal Tech Solutions</h3>
-     <p className="text-emerald-100 text-sm mt-1">Free & open source (MIT). Kasuwa means “market” in Hausa. Need a custom shop, website or automation for your business?</p>
-     <a className="inline-block mt-3 rounded-xl bg-yellow-400 text-emerald-950 px-4 py-2 font-black" target="_blank" href="https://mercurealtechsolutions.gt.tc">mercurealtechsolutions.gt.tc</a></div>
-   </section>}
+    <div className={card+' space-y-3 md:col-span-2 !bg-gradient-to-br from-white to-emerald-50'}>
+     <div className="flex flex-wrap items-start gap-3"><div className="flex-1 min-w-60">
+      <h3 className="font-black text-lg">🔐 Your data — download & upload</h3>
+      <p className="text-sm text-slate-600 mt-1">Download your <b>entire</b> Kasuwa data (customers, products, orders, follow-ups, templates & settings) as one backup file, and upload it on any phone to restore or merge. Nothing is sent to a server — files go straight between Kasuwa and your device.</p></div>
+      <span className="rounded-full bg-emerald-100 text-emerald-900 px-3 py-1.5 text-xs font-black">{storageKB} KB on this device</span></div>
+     <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-center text-sm">
+      {[['👥 Customers',s.contacts.length],['🛍️ Products',s.products.length],['🧾 Orders',s.orders.length],['⏰ Follow-ups',s.tasks.length]].map(([l,v])=>
+       <div key={l as string} className="rounded-2xl bg-white border border-emerald-950/[.07] py-3"><p className="text-xs text-slate-500 font-bold">{l}</p><p className="text-xl font-black">{v}</p></div>)}
+     </div>
+     <div className="grid sm:grid-cols-2 gap-2">
+      <button className={btn+' !py-3.5 text-base'} onClick={exportBackup}>⬇ Download full backup</button>
+      <button className={ghost+' !py-3.5 text-base !border-emerald-600 text-emerald-800 font-black'} onClick={()=>backupRef.current?.click()}>⬆ Upload / restore backup</button>
+     </div>
+     <input ref={backupRef} type="file" accept=".json,application/json" hidden onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void onBackupFile(f)}}/>
+     <p className="text-xs text-slate-500">Before restoring you will see exactly what is inside the file and choose <b>Merge</b> (keep current data, add new) or <b>Replace all</b>. Invalid, oversized (over 5 MB) or wrong-app files are rejected safely. Tip: download a backup before changing phones, and keep a copy in your files/WhatsApp.</p>
+     <div className="flex flex-wrap gap-2">
+      <button className={ghost} onClick={()=>download(`kasuwa-customers-${stamp()}.csv`,toCSV(s.contacts.map(c=>({name:c.name,phone:c.phone,tag:c.tag,stage:c.stage,note:c.note})),['name','phone','tag','stage','note']),'text/csv')}>Customers CSV</button>
+      <button className={ghost} onClick={()=>download(`kasuwa-products-${stamp()}.csv`,toCSV(s.products.map(p=>({name:p.name,price:p.price,stock:p.stock,desc:p.desc})),['name','price','stock','desc']),'text/csv')}>Products CSV</button>
+      <button className={ghost} onClick={()=>download(`kasuwa-orders-${stamp()}.csv`,toCSV(s.orders.map(o=>({id:o.id,date:o.createdAt.slice(0,10),customer:contactById(o.contactId)?.name||'',phone:contactById(o.contactId)?.phone||'',items:o.items.map(i=>`${i.qty} x ${i.name}`).join('; '),total:orderTotal(o),status:o.status})),['id','date','customer','phone','items','total','status']),'text/csv')}>Orders CSV</button>
+     </div>
+     <button className="min-h-11 text-red-600 text-sm font-bold hover:underline" onClick={()=>{if(confirm('Delete ALL Kasuwa data on this device? Download a backup first if unsure.'))setS({...s,contacts:[],products:[],orders:[],tasks:[],settings:{...s.settings,business:'My Business',sample:false}})}}>Delete all data on this device</button>
+    </div>
+    <div className="rounded-3xl bg-gradient-to-br from-emerald-900 to-teal-800 text-white p-6 md:col-span-2 shadow-lg">
+     <h3 className="font-black text-lg">Built by MercuReal Tech Solutions · Kano, Nigeria</h3>
+     <p className="text-emerald-100 text-sm mt-1 max-w-2xl">Kasuwa is free & open source (MIT). No account, no tracking, no server — your customer list belongs to you. Need a custom shop, website or automation for your business?</p>
+     <div className="flex flex-wrap gap-2 mt-4">
+      <a className="min-h-11 inline-flex items-center rounded-xl bg-amber-400 text-emerald-950 px-4 font-black" {...rel} href="https://mercurealtechsolutions.gt.tc">mercurealtechsolutions.gt.tc</a>
+      <a className="min-h-11 inline-flex items-center rounded-xl bg-white/15 px-4 font-black" {...rel} href="https://github.com/Ahmadns7/kasuwa-whatsapp-crm">View source on GitHub</a></div></div>
+   </div></section>}
   </main>
-  <nav className="md:hidden fixed bottom-0 inset-x-0 z-20 bg-white border-t flex overflow-x-auto">{tabs.map(([id,label])=><button key={id} onClick={()=>setTab(id)} className={`flex-1 min-w-[72px] py-2.5 text-[11px] font-bold ${tab===id?'text-emerald-700 bg-emerald-50':'text-slate-500'}`}>{label}</button>)}</nav>
-  {toast&&<div className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-30 bg-emerald-950 text-white px-4 py-2.5 rounded-full shadow-lg text-sm font-bold">{toast}</div>}
+  <nav aria-label="Main" className="md:hidden fixed bottom-0 inset-x-0 z-20 bg-white/95 backdrop-blur border-t border-emerald-950/10 flex overflow-x-auto pb-[env(safe-area-inset-bottom)]">
+   {tabs.map(([id,icon,label])=><button key={id} onClick={()=>setTab(id)} aria-current={tab===id?'page':undefined}
+    className={`flex-1 min-w-[68px] min-h-14 py-2 text-[11px] font-bold ${tab===id?'text-emerald-700 bg-emerald-50':'text-slate-500'}`}>
+    <span aria-hidden className="block text-lg leading-none mb-0.5">{icon}</span>{label}</button>)}</nav>
+  {pendingImport&&<div className="fixed inset-0 z-40 bg-emerald-950/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="import-title"
+    onClick={e=>{if(e.target===e.currentTarget)setPendingImport(null)}}>
+   <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl animate-fade-up max-h-[90vh] overflow-auto">
+    <h3 id="import-title" className="text-xl font-black">Restore backup?</h3>
+    <p className="text-sm text-slate-600 mt-1">This file contains:</p>
+    <ul className="mt-3 space-y-1.5 text-sm font-semibold">
+     <li>👥 {counts(pendingImport).customers} customers</li><li>🛍️ {counts(pendingImport).products} products</li>
+     <li>🧾 {counts(pendingImport).orders} orders</li><li>⏰ {counts(pendingImport).tasks} follow-ups</li>
+     <li>💬 {counts(pendingImport).templates} message templates</li>
+     <li>🏪 Business: {pendingImport.settings.business}</li></ul>
+    <p className="text-sm text-slate-600 mt-3"><b>Merge</b> keeps your current data and adds what's new (duplicates skipped). <b>Replace all</b> deletes current data first — download a backup before replacing if unsure.</p>
+    <div className="grid gap-2 mt-5">
+     <button className={btn+' !py-3.5'} autoFocus onClick={()=>applyImport('merge')}>Merge with my data (recommended)</button>
+     <button className="min-h-12 rounded-xl bg-red-600 px-4 font-black text-white hover:bg-red-500" onClick={()=>{if(confirm('Replace ALL current Kasuwa data with this backup?'))applyImport('replace')}}>Replace all data</button>
+     <button className={ghost} onClick={()=>setPendingImport(null)}>Cancel</button>
+    </div></div></div>}
+  {toast&&<div role="status" className="fixed bottom-24 md:bottom-6 left-1/2 -translate-x-1/2 z-50 w-max max-w-[92vw] bg-emerald-950 text-white px-5 py-3 rounded-2xl shadow-xl text-sm font-bold text-center">{toast}</div>}
  </div>
 }
-function Home({s,revenue,due,go,contactById}:any){
- const cards=[['💰 Revenue (paid)',money(revenue)],['👥 Customers',s.contacts.length],['🧾 Orders',s.orders.length],['⏰ Follow-ups due',due.length]]
- return <section><div className="rounded-3xl bg-gradient-to-br from-emerald-800 to-teal-600 text-white p-6 mb-4">
-  <h2 className="text-3xl font-black">{s.lang==='ha'?'Barka da zuwa Kasuwa 🧺':'Welcome to Kasuwa 🧺'}</h2>
-  <p className="text-emerald-100 mt-1 max-w-2xl">{s.lang==='ha'?'Sarrafa kwastomomi, kaya, oda da saƙonnin WhatsApp — kyauta, ba tare da intanet ba.':'Run your WhatsApp shop like a pro: customers, catalog, orders, receipts and follow-ups — free, offline, no API fees.'}</p>
-  <div className="flex flex-wrap gap-2 mt-4"><button className="rounded-xl bg-yellow-400 text-emerald-950 px-4 py-2.5 font-black" onClick={()=>go('contacts')}>Add customer</button>
-  <button className="rounded-xl bg-white/15 px-4 py-2.5 font-black" onClick={()=>go('catalog')}>Share catalog</button>
-  <button className="rounded-xl bg-white/15 px-4 py-2.5 font-black" onClick={()=>go('messages')}>Send message</button></div></div>
-  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">{cards.map(([l,v])=><div key={l} className="bg-white rounded-2xl p-4 shadow-sm"><p className="text-xs text-slate-500 font-bold">{l}</p><p className="text-2xl font-black mt-1">{v}</p></div>)}</div>
-  <div className="grid md:grid-cols-2 gap-4"><div className="bg-white rounded-2xl p-4 shadow-sm"><h3 className="font-black mb-2">Pipeline</h3>
-   {STAGES.map(st=>{const n=s.contacts.filter((c:Contact)=>c.stage===st).length;const max=Math.max(1,s.contacts.length);return <div key={st} className="flex items-center gap-2 text-sm mb-1.5"><span className="w-24">{st}</span><div className="flex-1 bg-emerald-50 rounded-full h-3"><div className="bg-emerald-500 h-3 rounded-full" style={{width:`${n/max*100}%`}}/></div><b>{n}</b></div>})}</div>
-   <div className="bg-white rounded-2xl p-4 shadow-sm"><h3 className="font-black mb-2">Follow-ups due</h3>
-   {due.length?due.map((t:Task)=><p key={t.id} className="text-sm bg-yellow-50 rounded-xl p-3 mb-2">⏰ {t.title} — {contactById(t.contactId)?.name}</p>):<p className="text-sm text-slate-500">Nothing due. 🎉 Add follow-ups in More.</p>}
-   <h3 className="font-black mt-4 mb-2">Low stock</h3>{s.products.filter((p:Product)=>p.stock<=3).map((p:Product)=><p key={p.id} className="text-sm">⚠️ {p.name}: {p.stock} left</p>)||null}
-   {!s.products.some((p:Product)=>p.stock<=3)&&<p className="text-sm text-slate-500">Stock looks healthy.</p>}</div></div></section>
+function Home({s,revenue,due,go,contactById,exportBackup}:any){
+ const lang=s.settings.lang
+ const cards=[['💰 Revenue (paid)',money(revenue),'orders'],['👥 Customers',s.contacts.length,'contacts'],['🧾 Orders',s.orders.length,'orders'],['⏰ Follow-ups due',due.length,'more']]
+ const trust=[['📴','Works offline','No data needed after install'],['🔒','Data stays on your phone','No account, no server, no tracking'],['💬','No WhatsApp API fees','You press send — number stays safe'],['🧾','Free & open source','MIT license, built by MercuReal']]
+ return <section>
+  <div className="relative overflow-hidden rounded-[2rem] bg-gradient-to-br from-[#04231a] via-emerald-900 to-teal-700 text-white p-6 sm:p-9 mb-4 shadow-xl shadow-emerald-950/25">
+   <div aria-hidden className="absolute -right-16 -top-16 h-64 w-64 rounded-full bg-emerald-400/20 blur-2xl"/>
+   <div aria-hidden className="absolute -left-10 -bottom-24 h-56 w-56 rounded-full bg-amber-400/20 blur-2xl"/>
+   <div className="relative">
+    <span className="inline-flex rounded-full bg-white/10 px-3 py-1.5 text-xs font-black tracking-wide">🧺 KASUWA · {lang==='ha'?'KASUWANCI MAI SAUƘI':'SELL SMARTER ON WHATSAPP'}</span>
+    <h2 className="text-3xl sm:text-5xl font-black tracking-tight mt-4 max-w-2xl">{lang==='ha'?'Barka da zuwa Kasuwa':'Your whole shop, in your pocket.'}</h2>
+    <p className="text-emerald-100 mt-3 max-w-2xl sm:text-lg">{lang==='ha'
+     ?'Sarrafa kwastomomi, kaya, oda, rasit da saƙonnin WhatsApp — kyauta, ba tare da intanet ba, bayanka na hannunka.'
+     :'Customers, catalog, orders, receipts and Hausa/English WhatsApp messages — free, offline, and your data never leaves your phone.'}</p>
+    <div className="flex flex-wrap gap-2.5 mt-6">
+     <button className="min-h-12 rounded-2xl bg-amber-400 text-emerald-950 px-5 font-black shadow hover:bg-amber-300 active:scale-[.98]" onClick={()=>go('contacts')}>＋ Add customer</button>
+     <button className="min-h-12 rounded-2xl bg-white text-emerald-900 px-5 font-black shadow hover:bg-emerald-50 active:scale-[.98]" onClick={()=>go('catalog')}>Share catalog</button>
+     <button className="min-h-12 rounded-2xl bg-white/15 px-5 font-black hover:bg-white/25 active:scale-[.98]" onClick={exportBackup}>⬇ Backup my data</button>
+    </div>
+   </div></div>
+  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">{cards.map(([l,v,t]:any)=>
+   <button key={l} onClick={()=>go(t)} className={card+' text-left hover:-translate-y-0.5 transition focus-visible:ring-2 ring-emerald-400'}>
+    <p className="text-xs text-slate-500 font-bold">{l}</p><p className="text-2xl sm:text-3xl font-black mt-1 break-words">{v}</p></button>)}</div>
+  <div className="grid md:grid-cols-2 gap-4 mb-4">
+   <div className={card}><h3 className="font-black text-lg mb-3">Sales pipeline</h3>
+    {STAGES.map(st=>{const n=s.contacts.filter((c:Contact)=>c.stage===st).length;const max=Math.max(1,s.contacts.length)
+     return <button key={st} onClick={()=>go('pipeline')} className="flex w-full min-h-11 items-center gap-2 text-sm rounded-xl px-1 hover:bg-emerald-50">
+      <span className="w-24 text-left font-semibold">{st}</span>
+      <span className="flex-1 bg-emerald-50 rounded-full h-3 overflow-hidden"><span className="block bg-gradient-to-r from-emerald-500 to-teal-400 h-3 rounded-full" style={{width:`${n/max*100}%`}}/></span><b>{n}</b></button>})}
+   </div>
+   <div className={card}><h3 className="font-black text-lg mb-2">Needs attention</h3>
+    {due.length?due.map((t:Task)=><p key={t.id} className="text-sm bg-amber-50 border border-amber-200 rounded-2xl p-3 mb-2">⏰ {t.title} — {contactById(t.contactId)?.name}</p>)
+     :<p className="text-sm text-slate-500">No follow-ups due. 🎉</p>}
+    <h4 className="font-black mt-4 mb-1.5">Low stock</h4>
+    {s.products.filter((p:Product)=>p.stock<=3).map((p:Product)=><p key={p.id} className="text-sm">⚠️ {p.name}: <b>{p.stock}</b> left</p>)}
+    {!s.products.some((p:Product)=>p.stock<=3)&&<p className="text-sm text-slate-500">Stock looks healthy.</p>}
+   </div></div>
+  <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+   {trust.map(([icon,title,sub])=><div key={title} className={card+' !p-4'}>
+    <p aria-hidden className="text-2xl">{icon}</p><p className="font-black mt-1.5">{title}</p><p className="text-sm text-slate-500 mt-0.5">{sub}</p></div>)}
+  </div>
+  <p className="text-center text-xs text-slate-500 mt-5">Kasuwa v{APP_VERSION} · by MercuReal Tech Solutions, Kano · Free & open source (MIT) · Your data is yours — download a full backup anytime in More → Your data.</p>
+ </section>
 }
