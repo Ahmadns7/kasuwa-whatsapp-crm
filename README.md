@@ -4,6 +4,11 @@
 
 > Built by [MercuReal Tech Solutions](https://mercurealtechsolutions.gt.tc), Kano, Nigeria.
 
+## What's new in v2.0
+- 🔐 **Your data, your device** — download your *entire* data (customers, products, orders, follow-ups, templates, settings) as one backup file; upload it on any phone with a preview, then **Merge** or **Replace**. CSV import/export for customers, products and orders, plus sample CSV templates.
+- ✨ **Premium redesign** — modern dashboard, trust signals, accessible mobile-first UI (44px tap targets, labels, focus states, reduced-motion).
+- 🛡️ **Security audit & fixes** — validated/sanitized imports (prototype-pollution safe), CSV formula-injection escaping, proper CSV parsing, file-size limits, phone validation, duplicate detection, localStorage quota/corruption recovery, CSP, hardened service worker. 11 unit tests.
+
 ## Why Kasuwa?
 Big WhatsApp CRMs assume a team, a server and a monthly bill. Kasuwa assumes one trader, one Android phone, expensive data, and customers who already live on WhatsApp.
 
@@ -15,7 +20,7 @@ Big WhatsApp CRMs assume a team, a server and a monthly bill. Kasuwa assumes one
 - 🧾 **Orders & receipts** — create orders, track status, send receipt on WhatsApp
 - 💬 **Broadcast queue** — message a tag group safely, one tap each (no spam automation, no ban risk)
 - ⏰ **Follow-ups** — never forget a customer who said "I'll pay tomorrow"
-- 💾 **Backup/restore** JSON, CSV export — your data is yours
+- 💾 **Full backup download/upload** (JSON, merge or replace with preview) + CSV import/export — your data is yours
 - 🤖 **Agent-ready** — includes a `skills/kasuwa-crm/SKILL.md` for coding/chat agents and a CLI to summarize backups
 
 Sending is manual by design: Kasuwa prepares the message, WhatsApp opens, **you press send**. That keeps it free forever and your number safe.
@@ -35,7 +40,7 @@ node scripts/kasuwa-cli.mjs kasuwa-backup.json [search]
 ```
 
 ## Architecture
-React 19 + TypeScript + Tailwind CSS 4 + Vite. All state in `localStorage`; service worker caches the shell for offline use. No backend, no tracking, no third-party requests in the core app.
+React 19 + TypeScript + Tailwind CSS 4 + Vite. All state in `localStorage` (validated on load, v1 data auto-migrates); service worker caches only same-origin successful responses for offline use. No backend, no tracking, no third-party requests in the core app.
 
 ## Roadmap
 - [ ] QR poster generator for shop counter
