@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert'
 import {cleanPhone,isValidPhone,waLink,orderTotal,makeBackup,parseBackup,mergeData,sanitizeData,
- toCSV,parseContactsCSV,parseProductsCSV,parseCSVRows} from '../src/lib.ts'
+ toCSV,parseContactsCSV,parseProductsCSV,parseCSVRows,makeTestData,STORAGE_KEYS} from '../src/lib.ts'
 
 const data=()=>sanitizeData({settings:{business:'Test Shop',ownerPhone:'08030000009',lang:'ha',sample:false},
  contacts:[{id:'c1',name:'Aisha, Bello',phone:'0803 000 0001',tag:'Retail',stage:'Paid',note:'=2+5',createdAt:'2026-01-01'}],
@@ -53,3 +53,13 @@ test('contacts CSV import validates + dedupes',()=>{
 test('products CSV import',()=>{
  const{products}=parseProductsCSV('name,price,stock,desc\nRice,"68,500",12,Long grain')
  assert.equal(products[0].price,68500);assert.equal(products[0].stock,12)})
+
+test('test mode dummy data: 100 customers, isolated keys, labelled',()=>{
+ const d=makeTestData(new Date('2026-12-18T00:00:00Z'))
+ assert.equal(d.contacts.length,100);assert.equal(d.products.length,24)
+ assert.equal(d.orders.length,60);assert.equal(d.tasks.length,24);assert.ok(d.templates.length>=6)
+ assert.ok(d.contacts.every(c=>c.name.includes('(test')));assert.ok(d.products.every(p=>p.name.includes('(test)')))
+ assert.equal(new Set(d.contacts.map(c=>c.phone)).size,100)
+ assert.ok(d.orders.every(o=>d.contacts.some(c=>c.id===o.contactId)))
+ assert.notEqual(STORAGE_KEYS.test,STORAGE_KEYS.real)
+ assert.equal(makeTestData(new Date('2026-12-18T00:00:00Z')).contacts[0].id,d.contacts[0].id)})
