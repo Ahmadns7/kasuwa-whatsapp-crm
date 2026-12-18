@@ -2,7 +2,7 @@ import {useEffect,useMemo,useRef,useState} from 'react'
 import type {Contact,Product,Order,Task,Stage,KasuwaData} from './lib'
 import {APP_VERSION,LIMITS,STAGES,DEFAULT_TEMPLATES,uid,money,waLink,fill,orderTotal,download,stamp,
  sanitizeData,makeBackup,parseBackup,mergeData,counts,toCSV,parseContactsCSV,parseProductsCSV,
- SAMPLE_CUSTOMERS_CSV,SAMPLE_PRODUCTS_CSV,isValidPhone,cleanPhone} from './lib'
+ SAMPLE_CUSTOMERS_CSV,SAMPLE_PRODUCTS_CSV,isValidPhone,cleanPhone,makeTestData,STORAGE_KEYS} from './lib'
 
 const sampleData=():KasuwaData=>sanitizeData({settings:{business:'Kano Fresh Mart (Sample)',ownerPhone:'',lang:'en',sample:true},
  contacts:[
@@ -17,17 +17,19 @@ const sampleData=():KasuwaData=>sanitizeData({settings:{business:'Kano Fresh Mar
  orders:[{id:'o1',contactId:'c3',items:[{productId:'p2',qty:2,price:18500,name:'Groundnut oil 5L (sample)'}],status:'Paid',createdAt:new Date().toISOString(),note:''}],
  tasks:[{id:'t1',contactId:'c2',title:'Send wholesale quote',due:new Date().toISOString().slice(0,10),done:false}],
  templates:DEFAULT_TEMPLATES})
-function load():KasuwaData{
+function loadMode(testMode:boolean):KasuwaData{
  try{
-  const v2=localStorage.getItem('kasuwa-v2');if(v2)return sanitizeData(JSON.parse(v2))
-  const v1=localStorage.getItem('kasuwa-v1');if(v1)return sanitizeData(JSON.parse(v1))
+  if(testMode){const raw=localStorage.getItem(STORAGE_KEYS.test);return raw?sanitizeData(JSON.parse(raw)):makeTestData()}
+  const v2=localStorage.getItem(STORAGE_KEYS.real);if(v2)return sanitizeData(JSON.parse(v2))
+  const v1=localStorage.getItem(STORAGE_KEYS.realLegacy);if(v1)return sanitizeData(JSON.parse(v1))
  }catch(e){
-  try{const raw=localStorage.getItem('kasuwa-v2')||localStorage.getItem('kasuwa-v1')
-   if(raw)localStorage.setItem('kasuwa-corrupt-backup',raw)}catch{/* storage unavailable */}
-  console.warn('Kasuwa: saved data was unreadable, kept a copy under kasuwa-corrupt-backup',e)
+  try{const raw=localStorage.getItem(testMode?STORAGE_KEYS.test:STORAGE_KEYS.real)||(!testMode?localStorage.getItem(STORAGE_KEYS.realLegacy):null)
+   if(raw)localStorage.setItem(testMode?'kasuwa-test-corrupt-backup':'kasuwa-corrupt-backup',raw)}catch{/* storage unavailable */}
+  console.warn('Kasuwa: saved data was unreadable, kept a copy',e)
  }
- return sampleData()
+ return testMode?makeTestData():sampleData()
 }
+function initialTestMode(){try{return localStorage.getItem(STORAGE_KEYS.testMode)==='1'}catch{return false}}
 const inp='w-full min-h-11 rounded-xl border border-emerald-950/15 bg-white px-3.5 py-2.5 text-base md:text-sm outline-none focus-visible:ring-2 ring-emerald-500 placeholder:text-slate-400'
 const btn='min-h-11 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-500 focus-visible:ring-2 ring-emerald-300 active:scale-[.98] disabled:opacity-50'
 const ghost='min-h-11 rounded-xl border border-emerald-950/15 bg-white px-3.5 py-2 text-sm font-semibold transition hover:bg-emerald-50 focus-visible:ring-2 ring-emerald-400 active:scale-[.98]'
@@ -36,7 +38,7 @@ const h2='text-2xl sm:text-3xl font-black tracking-tight'
 const rel={target:'_blank',rel:'noopener noreferrer'} as const
 
 export default function App(){
- const [s,setS]=useState<KasuwaData>(load);const [tab,setTab]=useState('home');const [q,setQ]=useState('');const [toast,setToast]=useState('')
+ const [testMode,setTestMode]=useState<boolean>(initialTestMode);const [s,setS]=useState<KasuwaData>(()=>loadMode(initialTestMode()));const [tab,setTab]=useState('home');const [q,setQ]=useState('');const [toast,setToast]=useState('')
  const [saveError,setSaveError]=useState('')
  const [nc,setNc]=useState({name:'',phone:'',tag:'Retail'});const [np,setNp]=useState({name:'',price:'',stock:'',desc:''})
  const [tpl,setTpl]=useState('welcome');const [selContact,setSelContact]=useState('');const [selProduct,setSelProduct]=useState('')
@@ -46,11 +48,15 @@ export default function App(){
  const [pendingImport,setPendingImport]=useState<KasuwaData|null>(null)
  const fileRef=useRef<HTMLInputElement>(null);const backupRef=useRef<HTMLInputElement>(null);const prodCsvRef=useRef<HTMLInputElement>(null)
  const lang=s.settings.lang,business=s.settings.business
- useEffect(()=>{try{localStorage.setItem('kasuwa-v2',JSON.stringify(s));setSaveError('')}
-  catch{setSaveError('⚠️ Device storage is full — your latest changes could not be saved. Download a backup now (More → Your data).')}},[s])
+ useEffect(()=>{try{localStorage.setItem(testMode?STORAGE_KEYS.test:STORAGE_KEYS.real,JSON.stringify(s));setSaveError('')}
+  catch{setSaveError('⚠️ Device storage is full — your latest changes could not be saved. Download a backup now (More → Your data).')}},[s,testMode])
  useEffect(()=>{const h=(e:any)=>{e.preventDefault();setInstallEvt(e)};window.addEventListener('beforeinstallprompt',h);return()=>window.removeEventListener('beforeinstallprompt',h)},[])
  useEffect(()=>{const h=(e:KeyboardEvent)=>{if(e.key==='Escape')setPendingImport(null)};window.addEventListener('keydown',h);return()=>window.removeEventListener('keydown',h)},[])
  const say=(m:string)=>{setToast(m);window.setTimeout(()=>setToast(''),3400)}
+ const switchMode=(next:boolean)=>{try{localStorage.setItem(STORAGE_KEYS.testMode,next?'1':'0')}catch{/* ignore */}
+  setS(loadMode(next));setTestMode(next);setTab('home');setQ('');setPendingImport(null)
+  say(next?'🧪 TEST MODE ON — dummy data only. Your real data is untouched.':'✅ Test mode OFF — back to your real data.')}
+ const resetTestData=()=>{if(!testMode)return;if(confirm('Reset dummy data? Test changes will be replaced with fresh dummy data. Real data will not be touched.')){setS(makeTestData());setTab('home');say('Dummy data reset 🧪')}}
  const setSettings=(patch:Partial<KasuwaData['settings']>)=>setS({...s,settings:{...s.settings,...patch}})
  const revenue=useMemo(()=>s.orders.filter(o=>o.status==='Paid'||o.status==='Delivered').reduce((a,o)=>a+orderTotal(o),0),[s.orders])
  const today=new Date().toISOString().slice(0,10)
@@ -77,41 +83,53 @@ export default function App(){
    setS({...s,products:[...fresh,...s.products],settings:{...s.settings,sample:false}})
    say(`Imported ${fresh.length} products ✅${skipped+products.length-fresh.length?` (${skipped+products.length-fresh.length} skipped)`:''}`)}
   catch(e){say(e instanceof Error?e.message:'Could not import that CSV.')}}
- const exportBackup=()=>{download(`kasuwa-backup-${stamp()}.json`,JSON.stringify(makeBackup(s),null,2),'application/json');say('Full backup downloaded ⬇ Keep it safe — it contains all your data.')}
+ const exportBackup=()=>{download(testMode?`kasuwa-TEST-backup-${stamp()}.json`:`kasuwa-backup-${stamp()}.json`,JSON.stringify(makeBackup(s),null,2),'application/json');say(testMode?'Dummy test backup downloaded 🧪':'Full backup downloaded ⬇ Keep it safe — it contains all your data.')}
  const applyImport=(mode:'merge'|'replace')=>{if(!pendingImport)return
   if(mode==='replace'){setS({...pendingImport,settings:{...pendingImport.settings,sample:false}});say('Backup restored — all data replaced ✅')}
   else{const{data,added,skipped}=mergeData(s,pendingImport);setS(data)
    say(`Merged ✅ +${added.customers} customers, +${added.products} products, +${added.orders} orders${skipped?` (${skipped} duplicates skipped)`:''}`)}
   setPendingImport(null);setTab('home')}
 
- return <div className="min-h-screen bg-[#eef5f0] text-emerald-950 pb-24 md:pb-10">
+ return <div className="min-h-dvh w-full overflow-x-clip bg-[#eef5f0] text-emerald-950 pb-24 md:pb-10">
   <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-white focus:px-4 focus:py-2">Skip to content</a>
-  <header className="sticky top-0 z-20 bg-[#04231a]/95 backdrop-blur text-white shadow-lg shadow-emerald-950/20">
-   <div className="mx-auto max-w-6xl px-4 py-3 flex items-center gap-3">
+  <header className="sticky top-0 left-0 right-0 z-30 w-full bg-[#04231a] text-white shadow-lg shadow-emerald-950/25 pt-[env(safe-area-inset-top)]">
+   <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center gap-x-3 gap-y-2 px-3 py-3 sm:px-4">
     <div aria-hidden className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-600 text-2xl shadow-inner">🧺</div>
     <div className="flex-1 min-w-0"><h1 className="font-black text-xl leading-none tracking-tight">Kasuwa</h1>
      <p className="text-emerald-200/90 text-xs truncate mt-0.5">{business} · WhatsApp CRM · offline · v{APP_VERSION}</p></div>
-    <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold">🔒 Data on this device</span>
-    <button className="min-h-11 rounded-full bg-white/10 px-4 text-sm font-bold hover:bg-white/20 focus-visible:ring-2 ring-emerald-300" onClick={()=>setSettings({lang:lang==='en'?'ha':'en'})}>{lang==='en'?'Hausa':'English'}</button>
+    <span className="hidden lg:inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold">🔒 Data on this device</span>
+    <button type="button" role="switch" aria-checked={testMode} aria-label="Toggle test mode" onClick={()=>switchMode(!testMode)}
+     className={`inline-flex min-h-11 items-center gap-2 rounded-full px-3 text-xs font-black focus-visible:ring-2 ring-amber-300 ${testMode?'bg-amber-400 text-emerald-950':'bg-white/10 text-white hover:bg-white/20'}`}>
+     <span aria-hidden className={`relative h-6 w-11 shrink-0 rounded-full ${testMode?'bg-emerald-950/80':'bg-white/25'}`}><span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${testMode?'left-[22px]':'left-0.5'}`}/></span>
+     🧪 Test {testMode?'ON':'OFF'}</button>
+    <button className="min-h-11 rounded-full bg-white/10 px-3 sm:px-4 text-sm font-bold hover:bg-white/20 focus-visible:ring-2 ring-emerald-300" onClick={()=>setSettings({lang:lang==='en'?'ha':'en'})}>{lang==='en'?'Hausa':'English'}</button>
     {installEvt&&<button className="min-h-11 rounded-full bg-amber-400 text-emerald-950 px-4 text-sm font-black hover:bg-amber-300" onClick={async()=>{installEvt.prompt();setInstallEvt(null)}}>Install app</button>}
    </div>
-   <nav aria-label="Main" className="hidden md:flex mx-auto max-w-6xl px-4 pb-3 gap-2">{tabs.map(([id,icon,label])=>
+   <nav aria-label="Main" className="mx-auto hidden w-full max-w-6xl flex-wrap gap-2 px-4 pb-3 md:flex">{tabs.map(([id,icon,label])=>
     <button key={id} onClick={()=>setTab(id)} aria-current={tab===id?'page':undefined} className={`min-h-11 rounded-full px-4 text-sm font-bold transition ${tab===id?'bg-white text-emerald-900 shadow':'bg-white/10 hover:bg-white/20'}`}>{icon} {label}</button>)}</nav>
   </header>
-  <main id="main" className="mx-auto max-w-6xl px-4 py-5 animate-fade-up">
+  <main id="main" className="mx-auto w-full min-w-0 max-w-6xl scroll-mt-36 px-3 py-4 animate-fade-up sm:px-4 sm:py-5">
+   {testMode&&<div role="alert" className="mb-4 rounded-3xl border-2 border-dashed border-amber-500 bg-amber-100 p-4 text-amber-950 shadow-sm">
+    <div className="flex flex-wrap items-center gap-3"><span aria-hidden className="text-3xl">🧪</span>
+     <p className="min-w-0 flex-1 text-sm"><b className="block text-base tracking-wide">TEST MODE — DUMMY DATA</b>
+     100 test customers, products, orders & follow-ups. Play freely: your real data is separate and untouched. WhatsApp buttons use dummy numbers.</p>
+     <div className="flex w-full flex-wrap gap-2 sm:w-auto">
+      <button className={ghost+' flex-1 sm:flex-none'} onClick={resetTestData}>↺ Reset dummy data</button>
+      <button className="min-h-11 flex-1 rounded-xl bg-emerald-950 px-4 py-2 text-sm font-black text-white sm:flex-none" onClick={()=>switchMode(false)}>Exit test mode</button>
+     </div></div></div>}
    {saveError&&<div role="alert" className="mb-4 rounded-2xl bg-red-50 border border-red-300 text-red-900 p-4 text-sm font-semibold">{saveError}</div>}
-   {s.settings.sample&&<div className="mb-4 rounded-3xl bg-amber-50 border border-amber-300/70 p-4 text-sm flex flex-wrap gap-3 items-center shadow-sm">
+   {!testMode&&s.settings.sample&&<div className="mb-4 rounded-3xl bg-amber-50 border border-amber-300/70 p-4 text-sm flex flex-wrap gap-3 items-center shadow-sm">
     <span className="flex-1 min-w-56">👋 <b>Sample data</b> is labelled “(sample)” so you can explore safely. Clear it and add your real customers when ready.</span>
     <button className={ghost} onClick={()=>setS({...s,contacts:[],products:[],orders:[],tasks:[],settings:{...s.settings,business:'My Business',sample:false}})}>Start fresh</button></div>}
 
-   {tab==='home'&&<Home s={s} revenue={revenue} due={due} go={setTab} contactById={contactById} exportBackup={exportBackup}/>}
+   {tab==='home'&&<Home s={s} revenue={revenue} due={due} go={setTab} contactById={contactById} exportBackup={exportBackup} testMode={testMode} switchMode={switchMode}/>}
    {tab==='contacts'&&<section><h2 className={h2}>Customers</h2><p className="text-sm text-slate-500 mb-4">{s.contacts.length} saved on this device · tap WhatsApp to message</p>
-    <div className="grid md:grid-cols-[1fr_360px] gap-4 items-start"><div>
+    <div className="grid min-w-0 gap-4 md:grid-cols-[minmax(0,1fr)_360px] items-start"><div>
      <label className="sr-only" htmlFor="search">Search customers</label>
      <input id="search" className={inp} placeholder="🔎 Search name, phone or tag…" value={q} onChange={e=>setQ(e.target.value)}/>
-     <div className="mt-3 space-y-2">{filtered.map(c=><div key={c.id} className={card+' !p-3.5 flex gap-3 items-center'}>
+     <div className="mt-3 space-y-2">{filtered.map(c=><div key={c.id} className={card+' !p-3.5 flex flex-wrap gap-2 sm:gap-3 items-center'}>
       <div aria-hidden className="w-11 h-11 shrink-0 rounded-full bg-gradient-to-br from-emerald-100 to-teal-100 grid place-items-center font-black text-emerald-800">{c.name[0]?.toUpperCase()}</div>
-      <div className="flex-1 min-w-0"><b className="block truncate">{c.name}</b><span className="text-xs text-slate-500">{c.phone} · {c.tag} · {c.stage}</span></div>
+      <div className="min-w-[9rem] flex-1"><b className="block truncate">{c.name}</b><span className="text-xs text-slate-500">{c.phone} · {c.tag} · {c.stage}</span></div>
       <a className="min-h-11 inline-flex items-center rounded-full bg-[#1eb85a] px-4 text-sm font-black text-white shadow-sm hover:bg-[#25D366] focus-visible:ring-2 ring-emerald-400" {...rel} href={waLink(c.phone,fill(lang==='ha'?s.templates[0].ha:s.templates[0].en,{name:c.name.split(' ')[0],business,product:'',price:''}))}>WhatsApp</a>
       <button aria-label={`Delete ${c.name}`} className="min-h-11 min-w-11 rounded-full hover:bg-red-50" onClick={()=>{if(confirm(`Delete ${c.name}?`))setS({...s,contacts:s.contacts.filter(x=>x.id!==c.id)})}}>🗑️</button></div>)}
       {!filtered.length&&<p className={card+' text-slate-500 text-center py-10'}>No customers found. Add your first one {window.innerWidth<768?'below':'on the right'} →</p>}</div></div>
@@ -143,7 +161,7 @@ export default function App(){
     </div>)}</div></section>}
 
    {tab==='catalog'&&<section><h2 className={h2}>Catalog</h2><p className="text-sm text-slate-500 mb-4">{s.products.length} products · share the whole catalog on WhatsApp</p>
-    <div className="grid md:grid-cols-[1fr_340px] gap-4 items-start"><div className="grid sm:grid-cols-2 gap-3">
+    <div className="grid min-w-0 gap-4 md:grid-cols-[minmax(0,1fr)_340px] items-start"><div className="grid sm:grid-cols-2 gap-3">
     {s.products.map(p=><div key={p.id} className={card}><div className="flex justify-between gap-2"><b className="min-w-0 break-words">{p.name}</b>
      <button aria-label={`Delete ${p.name}`} className="min-h-11 min-w-11 -m-2 rounded-full hover:bg-red-50" onClick={()=>{if(confirm(`Delete ${p.name}?`))setS({...s,products:s.products.filter(x=>x.id!==p.id)})}}>🗑️</button></div>
      <p className="text-2xl font-black text-emerald-700 mt-1">{money(p.price)}</p>
@@ -177,7 +195,7 @@ export default function App(){
      <button className="flex-1 min-h-11 rounded-xl bg-white text-emerald-900 font-black" onClick={()=>{navigator.clipboard?.writeText(catalogText);say('Catalog copied ✅')}}>Copy</button></div></div></div></div></section>}
 
    {tab==='orders'&&<section><h2 className={h2}>Orders & receipts</h2><p className="text-sm text-slate-500 mb-4">{s.orders.length} orders · revenue {money(revenue)}</p>
-    <div className="grid md:grid-cols-[1fr_340px] gap-4 items-start"><div className="space-y-2">
+    <div className="grid min-w-0 gap-4 md:grid-cols-[minmax(0,1fr)_340px] items-start"><div className="space-y-2">
     {s.orders.map(o=>{const c=contactById(o.contactId)
      const receipt=`🧾 ${business}\nReceipt ${o.id.slice(0,6).toUpperCase()}\nCustomer: ${c?.name||''}\n`+o.items.map(i=>`${i.qty} × ${i.name} — ${money(i.qty*i.price)}`).join('\n')+`\nTotal: ${money(orderTotal(o))}\nStatus: ${o.status}\nNa gode! Thank you.`
      return <div key={o.id} className={card+' !p-4'}>
@@ -185,7 +203,7 @@ export default function App(){
      <label className="sr-only" htmlFor={`os-${o.id}`}>Order status</label>
      <select id={`os-${o.id}`} className="min-h-11 rounded-xl border border-emerald-950/15 bg-white px-2 text-base md:text-sm" value={o.status}
       onChange={e=>setS({...s,orders:s.orders.map(x=>x.id===o.id?{...x,status:e.target.value as Order['status']}:x)})}>{['Pending','Paid','Delivered','Cancelled'].map(x=><option key={x}>{x}</option>)}</select></div>
-     <p className="text-sm text-slate-500 mt-1">{o.items.map(i=>`${i.qty} × ${i.name}`).join(', ')} · {new Date(o.createdAt).toLocaleDateString()}</p>
+     <p className="mt-1 break-words text-sm text-slate-500">{o.items.map(i=>`${i.qty} × ${i.name}`).join(', ')} · {new Date(o.createdAt).toLocaleDateString()}</p>
      <div className="flex flex-wrap gap-2 mt-3">{c&&<a {...rel} className="min-h-11 inline-flex items-center rounded-xl bg-[#1eb85a] text-white px-4 text-sm font-black" href={waLink(c.phone,receipt)}>Send receipt</a>}
      <button className={ghost} onClick={()=>{navigator.clipboard?.writeText(receipt);say('Receipt copied ✅')}}>Copy receipt</button>
      <button className={ghost} aria-label="Delete order" onClick={()=>{if(confirm('Delete this order?'))setS({...s,orders:s.orders.filter(x=>x.id!==o.id)})}}>🗑️</button></div></div>})}
@@ -231,8 +249,20 @@ export default function App(){
 
    {tab==='more'&&<section><h2 className={h2}>More</h2><p className="text-sm text-slate-500 mb-4">Follow-ups, business settings and your data</p>
     <div className="grid md:grid-cols-2 gap-4 items-start">
+    <div className={card+' space-y-3 md:col-span-2 '+(testMode?'!border-amber-400 !bg-amber-50':'')}>
+     <div className="flex flex-wrap items-center gap-3"><div className="min-w-0 flex-1">
+      <h3 className="font-black text-lg">🧪 Test mode {testMode&&<span className="ml-1 rounded-full bg-amber-400 px-2 py-0.5 text-xs">ON</span>}</h3>
+      <p className="mt-1 text-sm text-slate-600">Test the whole app with dummy data: 100 customers, 24 products, 60 orders, follow-ups & templates. Dummy data lives in separate storage — switching off brings your real data back untouched.</p></div>
+      <button type="button" role="switch" aria-checked={testMode} aria-label="Toggle test mode" onClick={()=>switchMode(!testMode)}
+       className={`inline-flex min-h-12 items-center gap-2 rounded-full px-4 text-sm font-black ${testMode?'bg-amber-400 text-emerald-950':'bg-emerald-950 text-white'}`}>
+       <span aria-hidden className={`relative h-6 w-11 shrink-0 rounded-full ${testMode?'bg-emerald-950/80':'bg-white/25'}`}><span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${testMode?'left-[22px]':'left-0.5'}`}/></span>
+       {testMode?'ON — tap to exit':'OFF — tap to test'}</button></div>
+     {testMode&&<div className="flex flex-wrap gap-2">
+      <button className={ghost+' flex-1 sm:flex-none'} onClick={resetTestData}>↺ Reset dummy data</button>
+      <button className={btn+' flex-1 sm:flex-none'} onClick={()=>switchMode(false)}>Exit to real data</button></div>}
+    </div>
     <div className={card+' space-y-2.5'}><h3 className="font-black text-lg">⏰ Follow-ups</h3>
-     <form className="flex gap-2" onSubmit={e=>{e.preventDefault();const c=contactById(taskContact)||s.contacts[0]
+     <form className="flex flex-col gap-2 min-[420px]:flex-row" onSubmit={e=>{e.preventDefault();const c=contactById(taskContact)||s.contacts[0]
        if(!c)return say('Add a customer first.');if(!taskTitle.trim())return say('Write the follow-up.')
        setS({...s,tasks:[{id:uid(),contactId:c.id,title:taskTitle.trim().slice(0,240),due:today,done:false},...s.tasks]});setTaskTitle('')}}>
       <label className="sr-only" htmlFor="task">Follow-up</label>
@@ -251,7 +281,7 @@ export default function App(){
     <div className={card+' space-y-3 md:col-span-2 !bg-gradient-to-br from-white to-emerald-50'}>
      <div className="flex flex-wrap items-start gap-3"><div className="flex-1 min-w-60">
       <h3 className="font-black text-lg">🔐 Your data — download & upload</h3>
-      <p className="text-sm text-slate-600 mt-1">Download your <b>entire</b> Kasuwa data (customers, products, orders, follow-ups, templates & settings) as one backup file, and upload it on any phone to restore or merge. Nothing is sent to a server — files go straight between Kasuwa and your device.</p></div>
+      <p className="text-sm text-slate-600 mt-1">Download your <b>entire</b> Kasuwa data (customers, products, orders, follow-ups, templates & settings) as one backup file, and upload it on any phone to restore or merge. Nothing is sent to a server — files go straight between Kasuwa and your device.{testMode&&<> <b>You are in TEST MODE:</b> downloads/uploads here affect dummy data only.</>}</p></div>
       <span className="rounded-full bg-emerald-100 text-emerald-900 px-3 py-1.5 text-xs font-black">{storageKB} KB on this device</span></div>
      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-center text-sm">
       {[['👥 Customers',s.contacts.length],['🛍️ Products',s.products.length],['🧾 Orders',s.orders.length],['⏰ Follow-ups',s.tasks.length]].map(([l,v])=>
@@ -268,7 +298,7 @@ export default function App(){
       <button className={ghost} onClick={()=>download(`kasuwa-products-${stamp()}.csv`,toCSV(s.products.map(p=>({name:p.name,price:p.price,stock:p.stock,desc:p.desc})),['name','price','stock','desc']),'text/csv')}>Products CSV</button>
       <button className={ghost} onClick={()=>download(`kasuwa-orders-${stamp()}.csv`,toCSV(s.orders.map(o=>({id:o.id,date:o.createdAt.slice(0,10),customer:contactById(o.contactId)?.name||'',phone:contactById(o.contactId)?.phone||'',items:o.items.map(i=>`${i.qty} x ${i.name}`).join('; '),total:orderTotal(o),status:o.status})),['id','date','customer','phone','items','total','status']),'text/csv')}>Orders CSV</button>
      </div>
-     <button className="min-h-11 text-red-600 text-sm font-bold hover:underline" onClick={()=>{if(confirm('Delete ALL Kasuwa data on this device? Download a backup first if unsure.'))setS({...s,contacts:[],products:[],orders:[],tasks:[],settings:{...s.settings,business:'My Business',sample:false}})}}>Delete all data on this device</button>
+     <button className="min-h-11 text-red-600 text-sm font-bold hover:underline" onClick={()=>{if(confirm(testMode?'Delete dummy test data? Real data will not be touched.':'Delete ALL Kasuwa data on this device? Download a backup first if unsure.'))setS({...s,contacts:[],products:[],orders:[],tasks:[],settings:{...s.settings,business:'My Business',sample:false}})}}>{testMode?'Delete dummy test data':'Delete all data on this device'}</button>
     </div>
     <div className="rounded-3xl bg-gradient-to-br from-emerald-900 to-teal-800 text-white p-6 md:col-span-2 shadow-lg">
      <h3 className="font-black text-lg">Built by MercuReal Tech Solutions · Kano, Nigeria</h3>
@@ -278,13 +308,13 @@ export default function App(){
       <a className="min-h-11 inline-flex items-center rounded-xl bg-white/15 px-4 font-black" {...rel} href="https://github.com/Ahmadns7/kasuwa-whatsapp-crm">View source on GitHub</a></div></div>
    </div></section>}
   </main>
-  <nav aria-label="Main" className="md:hidden fixed bottom-0 inset-x-0 z-20 bg-white/95 backdrop-blur border-t border-emerald-950/10 flex overflow-x-auto pb-[env(safe-area-inset-bottom)]">
+  <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-30 grid w-full grid-cols-7 border-t border-emerald-950/10 bg-white pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_30px_-18px_rgba(6,60,40,.5)] md:hidden">
    {tabs.map(([id,icon,label])=><button key={id} onClick={()=>setTab(id)} aria-current={tab===id?'page':undefined}
-    className={`flex-1 min-w-[68px] min-h-14 py-2 text-[11px] font-bold ${tab===id?'text-emerald-700 bg-emerald-50':'text-slate-500'}`}>
-    <span aria-hidden className="block text-lg leading-none mb-0.5">{icon}</span>{label}</button>)}</nav>
-  {pendingImport&&<div className="fixed inset-0 z-40 bg-emerald-950/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="import-title"
+    className={`min-h-14 min-w-0 px-0.5 py-2 text-[10px] font-bold leading-tight ${tab===id?'text-emerald-700 bg-emerald-50':'text-slate-500'}`}>
+    <span aria-hidden className="mb-0.5 block text-lg leading-none">{icon}</span><span className="block truncate">{label}</span></button>)}</nav>
+  {pendingImport&&<div className="fixed inset-0 z-50 bg-emerald-950/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="import-title"
     onClick={e=>{if(e.target===e.currentTarget)setPendingImport(null)}}>
-   <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl animate-fade-up max-h-[90vh] overflow-auto">
+   <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl animate-fade-up max-h-[92dvh] overflow-auto">
     <h3 id="import-title" className="text-xl font-black">Restore backup?</h3>
     <p className="text-sm text-slate-600 mt-1">This file contains:</p>
     <ul className="mt-3 space-y-1.5 text-sm font-semibold">
@@ -298,15 +328,15 @@ export default function App(){
      <button className="min-h-12 rounded-xl bg-red-600 px-4 font-black text-white hover:bg-red-500" onClick={()=>{if(confirm('Replace ALL current Kasuwa data with this backup?'))applyImport('replace')}}>Replace all data</button>
      <button className={ghost} onClick={()=>setPendingImport(null)}>Cancel</button>
     </div></div></div>}
-  {toast&&<div role="status" className="fixed bottom-24 md:bottom-6 left-1/2 -translate-x-1/2 z-50 w-max max-w-[92vw] bg-emerald-950 text-white px-5 py-3 rounded-2xl shadow-xl text-sm font-bold text-center">{toast}</div>}
+  {toast&&<div role="status" className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] md:bottom-6 left-1/2 -translate-x-1/2 z-[60] w-max max-w-[92vw] bg-emerald-950 text-white px-5 py-3 rounded-2xl shadow-xl text-sm font-bold text-center">{toast}</div>}
  </div>
 }
-function Home({s,revenue,due,go,contactById,exportBackup}:any){
+function Home({s,revenue,due,go,contactById,exportBackup,testMode,switchMode}:any){
  const lang=s.settings.lang
  const cards=[['💰 Revenue (paid)',money(revenue),'orders'],['👥 Customers',s.contacts.length,'contacts'],['🧾 Orders',s.orders.length,'orders'],['⏰ Follow-ups due',due.length,'more']]
  const trust=[['📴','Works offline','No data needed after install'],['🔒','Data stays on your phone','No account, no server, no tracking'],['💬','No WhatsApp API fees','You press send — number stays safe'],['🧾','Free & open source','MIT license, built by MercuReal']]
  return <section>
-  <div className="relative overflow-hidden rounded-[2rem] bg-gradient-to-br from-[#04231a] via-emerald-900 to-teal-700 text-white p-6 sm:p-9 mb-4 shadow-xl shadow-emerald-950/25">
+  <div className="relative overflow-hidden rounded-[2rem] bg-gradient-to-br from-[#04231a] via-emerald-900 to-teal-700 text-white p-5 sm:p-9 mb-4 shadow-xl shadow-emerald-950/25">
    <div aria-hidden className="absolute -right-16 -top-16 h-64 w-64 rounded-full bg-emerald-400/20 blur-2xl"/>
    <div aria-hidden className="absolute -left-10 -bottom-24 h-56 w-56 rounded-full bg-amber-400/20 blur-2xl"/>
    <div className="relative">
@@ -315,10 +345,11 @@ function Home({s,revenue,due,go,contactById,exportBackup}:any){
     <p className="text-emerald-100 mt-3 max-w-2xl sm:text-lg">{lang==='ha'
      ?'Sarrafa kwastomomi, kaya, oda, rasit da saƙonnin WhatsApp — kyauta, ba tare da intanet ba, bayanka na hannunka.'
      :'Customers, catalog, orders, receipts and Hausa/English WhatsApp messages — free, offline, and your data never leaves your phone.'}</p>
-    <div className="flex flex-wrap gap-2.5 mt-6">
+    <div className="mt-6 grid grid-cols-1 gap-2.5 min-[420px]:flex min-[420px]:flex-wrap">
      <button className="min-h-12 rounded-2xl bg-amber-400 text-emerald-950 px-5 font-black shadow hover:bg-amber-300 active:scale-[.98]" onClick={()=>go('contacts')}>＋ Add customer</button>
      <button className="min-h-12 rounded-2xl bg-white text-emerald-900 px-5 font-black shadow hover:bg-emerald-50 active:scale-[.98]" onClick={()=>go('catalog')}>Share catalog</button>
      <button className="min-h-12 rounded-2xl bg-white/15 px-5 font-black hover:bg-white/25 active:scale-[.98]" onClick={exportBackup}>⬇ Backup my data</button>
+     {!testMode&&<button className="min-h-12 rounded-2xl border-2 border-dashed border-amber-300/80 px-5 font-black text-amber-200 hover:bg-amber-400/10 active:scale-[.98]" onClick={()=>switchMode(true)}>🧪 Try test mode</button>}
     </div>
    </div></div>
   <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">{cards.map(([l,v,t]:any)=>

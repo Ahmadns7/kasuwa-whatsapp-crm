@@ -9,7 +9,8 @@ export interface Template{id:string;name:string;en:string;ha:string}
 export interface Settings{business:string;ownerPhone:string;lang:'en'|'ha';sample:boolean}
 export interface KasuwaData{contacts:Contact[];products:Product[];orders:Order[];tasks:Task[];templates:Template[];settings:Settings}
 export interface BackupFile{app:'kasuwa';schemaVersion:2;version:string;exportedAt:string;data:KasuwaData}
-export const APP_VERSION='2.0.0'
+export const APP_VERSION='2.1.0'
+export const STORAGE_KEYS={real:'kasuwa-v2',realLegacy:'kasuwa-v1',test:'kasuwa-test-v1',testMode:'kasuwa-test-mode'} as const
 export const LIMITS={backupBytes:5*1024*1024,csvBytes:2*1024*1024,contacts:10000,products:5000,orders:10000,tasks:10000,templates:100}
 export const STAGES:Stage[]=['New','Interested','Quoted','Paid','Delivered','Lost']
 export const ORDER_STATUSES:OrderStatus[]=['Pending','Paid','Delivered','Cancelled']
@@ -149,3 +150,41 @@ export function download(name:string,content:string,type='text/plain'){
  a.href=url;a.download=name.replace(/[^\w.-]+/g,'-');document.body.appendChild(a);a.click();a.remove()
  setTimeout(()=>URL.revokeObjectURL(url),1000)}
 export const stamp=()=>new Date().toISOString().slice(0,10)
+
+
+// --- Test mode dummy data (deterministic, clearly labelled, isolated storage) ---
+export function makeTestData(now=new Date()):KasuwaData{
+ const first=['Aisha','Musa','Fatima','Ibrahim','Maryam','Yusuf','Zainab','Sani','Halima','Kabiru','Ngozi','Emeka','Funke','Tunde','Blessing','Chiamaka','Segun','Grace','Haruna','Rukayya']
+ const last=['Bello','Ibrahim','Yusuf','Garba','Mohammed','Aliyu','Sani','Abdullahi','Haruna','Okafor','Eze','Adeyemi','Balogun','Lawal','Ahmed']
+ const tags=['Retail','Wholesale','VIP','New lead','Regular','Online']
+ const notes=['Test customer - dummy data','Asked for price list (test)','Prefers WhatsApp messages (test)','Bulk buyer (test)','Follow up this week (test)','']
+ const day=(offset:number)=>{const d=new Date(now);d.setDate(d.getDate()+offset);return d.toISOString()}
+ const contacts:Contact[]=Array.from({length:100},(_,i)=>({
+  id:`test-c-${String(i+1).padStart(3,'0')}`,
+  name:`${first[i%first.length]} ${last[(i*7)%last.length]} (test ${String(i+1).padStart(3,'0')})`,
+  phone:`0803000${String(1000+i).slice(1)}`,tag:tags[i%tags.length],stage:STAGES[i%STAGES.length],
+  note:notes[i%notes.length],createdAt:day(-(i%45))}))
+ const catalogue:[string,number,number,string][]=[
+  ['Rice 25kg',68500,24,'Premium long grain'],['Groundnut oil 5L',18500,36,''],['Sugar 1kg',1800,120,''],
+  ['Beans 10kg',32000,18,'Oloyin'],['Garri 5kg',9500,42,'Ijebu garri'],['Palm oil 5L',16500,15,''],
+  ['Spaghetti carton',14500,28,'20 packs'],['Indomie carton',9800,55,'40 packs'],['Milk tin (carton)',24000,12,''],
+  ['Tea bags 100s',3500,64,''],['Honey 1L',7500,9,'Pure honey'],['Dried pepper 1kg',6200,21,''],
+  ['Onions 10kg',13500,16,''],['Tomatoes basket',18000,7,'Fresh'],['Yam tubers (5)',15000,11,''],
+  ['Plantain bunch',4500,19,''],['Eggs crate',5200,33,'30 eggs'],['Chicken whole',12500,8,'Frozen'],
+  ['Frozen fish 5kg',21000,6,'Titus'],['Soap carton',8900,26,''],['Detergent 2kg',4800,48,''],
+  ['Toothpaste pack',2600,72,''],['Phone charger',5500,39,'Fast charge'],['Solar lamp',11500,14,'Rechargeable']]
+ const products:Product[]=catalogue.map(([name,price,stock,desc],i)=>({id:`test-p-${String(i+1).padStart(2,'0')}`,name:`${name} (test)`,price,stock,desc}))
+ const statuses:OrderStatus[]=['Pending','Paid','Delivered','Paid','Delivered','Cancelled']
+ const orders:Order[]=Array.from({length:60},(_,i)=>{
+  const p=products[(i*5)%products.length],p2=products[(i*11+3)%products.length]
+  const items=[{productId:p.id,qty:(i%4)+1,price:p.price,name:p.name}]
+  if(i%3===0&&p2.id!==p.id)items.push({productId:p2.id,qty:1,price:p2.price,name:p2.name})
+  return{id:`test-o-${String(i+1).padStart(3,'0')}`,contactId:contacts[(i*3)%contacts.length].id,items,
+   status:statuses[i%statuses.length],createdAt:day(-(i%30)),note:'Dummy test order'}})
+ const taskTitles=['Send price list','Confirm delivery address','Ask if payment was sent','Share new catalog','Check stock before replying','Thank customer for order']
+ const tasks:Task[]=Array.from({length:24},(_,i)=>({id:`test-t-${String(i+1).padStart(2,'0')}`,
+  contactId:contacts[(i*4)%contacts.length].id,title:`${taskTitles[i%taskTitles.length]} (test)`,
+  due:day((i%9)-3).slice(0,10),done:i%5===4}))
+ return sanitizeData({contacts,products,orders,tasks,templates:structuredClone(DEFAULT_TEMPLATES),
+  settings:{business:'Kasuwa Test Shop (Dummy)',ownerPhone:'08030000000',lang:'en',sample:false}})
+}
