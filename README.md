@@ -55,3 +55,8 @@ Issues and PRs welcome — especially Hausa/Yoruba/Igbo/Pidgin template improvem
 
 ## License
 MIT © Ahmad Nasir Sadiq, MercuReal Tech Solutions
+
+
+## Test mode
+
+Toggle 🧪 Test in the header or More → Test mode for dummy data (100 customers, 24 products, 60 orders). Dummy data is stored separately; real data is untouched. Reset dummy data or exit anytime.
